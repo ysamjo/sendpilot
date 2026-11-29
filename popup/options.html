@@ -84,6 +84,41 @@
         <div id="calc-targets" class="targets"></div>
     </section>
 
+    <section class="card" id="kns-card">
+        <h2>Klick-n-Schick PowerTools</h2>
+        <p class="hint">Alle Funktionen des Klick-n-Schick-Userscripts (v1.4.2) direkt steuerbar. Änderungen wirken sofort in offenen Tabs.</p>
+        <div class="grid2">
+            <label class="inline"><input type="checkbox" id="kns_saveLogin"> Zugangsdaten merken &amp; Auto-Fill</label>
+            <label class="inline"><input type="checkbox" id="kns_autoLogin"> Lückenloser Auto-Login auf allen Seiten</label>
+            <label class="inline"><input type="checkbox" id="kns_sessionKeepAlive"> Session aktiv halten (Keep-Alive alle 8 min + Cookie-Persistenz)</label>
+            <label class="inline"><input type="checkbox" id="kns_defaultSperrgutNo"> Sperrgut standardmäßig auf „Nein“</label>
+            <label class="inline"><input type="checkbox" id="kns_alwaysDpd"> Immer DPD als Versandart vorauswählen</label>
+            <label class="inline"><input type="checkbox" id="kns_urlDimensions"> Maße aus URL-Parametern übernehmen</label>
+            <label class="inline"><input type="checkbox" id="kns_enablePresets"> LEGO-Presets im Packstück-Popup anzeigen</label>
+            <label class="inline"><input type="checkbox" id="kns_enableCopyTools"> 1-Klick Adress-, Tracking- &amp; PDF-Buttons</label>
+            <label class="inline"><input type="checkbox" id="kns_autoImportEbay"> eBay-Verkäufe automatisch importieren</label>
+            <label class="inline"><input type="checkbox" id="kns_autoCheckout"> Warenkorb automatisch zur Kasse leiten</label>
+            <label class="inline"><input type="checkbox" id="kns_autoDownloadPdf"> Paketschein-PDF automatisch herunterladen</label>
+            <label class="inline"><input type="checkbox" id="kns_autoCropPdf"> PDF automatisch zuschneiden &amp; zentrieren</label>
+            <label class="inline"><input type="checkbox" id="kns_autoPrintPdf"> Sofort-Druckdialog beim Öffnen starten</label>
+            <label class="inline"><input type="checkbox" id="kns_autoCheckAGB"> AGB-Checkbox automatisch anhaken</label>
+            <label class="inline"><input type="checkbox" id="kns_autoAcceptCookies"> Cookie-Banner automatisch schließen</label>
+            <label class="inline"><input type="checkbox" id="kns_showPanel"> Schwebendes Einstellungs-Panel auf klick-n-schick.com zeigen</label>
+        </div>
+        <label class="row">
+            <span>Standard-Druckformat (Paketschein)</span>
+            <select id="kns_printFormat">
+                <option value="a4_centered">A4 zentriert (Standard / Keynote-Workflow)</option>
+                <option value="a6_label">A6 (Thermolabel)</option>
+            </select>
+        </label>
+        <div class="row-actions">
+            <button type="button" id="kns-clear-creds" class="danger">Gespeicherte Logins löschen</button>
+            <button type="button" id="kns-reset" class="ghost">Standardwerte wiederherstellen</button>
+        </div>
+        <p id="kns-msg" class="msg" role="status" hidden></p>
+    </section>
+
     <section class="card" id="ebay-card">
         <h2>eBay-API (Bestellungen direkt holen)</h2>
         <p class="hint">Statt Adressen von Hand zu kopieren, liest SendPilot die offenen Verkäufe direkt

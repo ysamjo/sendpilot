@@ -21,6 +21,7 @@ INCLUDE = [
     "icons/icon128.png",
     "src/background.js",
     "src/paketda.js",
+    "src/vendor/pdf-lib.min.js",
     "src/klick-n-schick.js",
     "src/dhl-autofill.js",
     "src/ebay.js",

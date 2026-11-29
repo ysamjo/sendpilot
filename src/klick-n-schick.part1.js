@@ -1,10 +1,9 @@
 /* Teil 1/2 – Klick-n-Schick PowerTools (Chrome-Extension-Variante)
  *
- * Portiert aus dem Userscript `Klick-n-Schick.user.js` v1.3.0.
+ * Portiert aus dem Userscript `Klick-n-Schick.user.js` v1.4.2.
  * Unterschiede zur Userscript-Fassung:
- *  - `GM_*`-APIs durch `chrome.storage.local` / `fetch` ersetzt (Setting-Sync via Storage-Listener)
- *  - pdf-lib wird nicht mehr per @require geladen, sondern lazy von jsdelivr (mit lokalem
- *    OffscreenDocument-Fallback) – spart Startzeit und funktioniert offline nach dem 1. Laden
+ *  - `GM_*`-APIs durch `chrome.storage.local` / `chrome.cookies` / `fetch` ersetzt
+ *  - `pdf-lib` wird lokal gebündelt (`src/vendor/pdf-lib.min.js`) im Isolated World geladen
  *  - Maße aus URL-Parametern werden an SendPilot zurückgemeldet (gleiche Session)
  */
 
@@ -26,6 +25,7 @@
     const defaults = {
         saveLogin: true,
         autoLogin: true,
+        sessionKeepAlive: true,
         defaultSperrgutNo: true,
         urlDimensions: true,
         autoImportEbay: true,
@@ -217,31 +217,11 @@
         }, duration);
     }
 
-    // --- 4. Lazy-Loader für pdf-lib ---
-    const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
-    let pdfLibPromise = null;
-
+    // --- 4. Zugriff auf lokal gebündelte pdf-lib (src/vendor/pdf-lib.min.js) ---
     function loadPdfLib() {
-        if (window.PDFLib) return Promise.resolve(window.PDFLib);
-        if (pdfLibPromise) return pdfLibPromise;
-
-        pdfLibPromise = new Promise((resolve, reject) => {
-            const script = document.createElement('script');
-            script.src = PDFLIB_URL;
-            script.async = true;
-            script.onload = () => {
-                if (window.PDFLib) resolve(window.PDFLib);
-                else reject(new Error('pdf-lib wurde geladen, ist aber nicht verfügbar'));
-            };
-            script.onerror = () => reject(new Error('pdf-lib konnte nicht geladen werden (offline?)'));
-            (document.head || document.documentElement).appendChild(script);
-            setTimeout(() => reject(new Error('pdf-lib Timeout')), 15000);
-        }).catch((error) => {
-            pdfLibPromise = null;
-            throw error;
-        });
-
-        return pdfLibPromise;
+        const lib = window.PDFLib || (typeof PDFLib !== 'undefined' ? PDFLib : null);
+        if (lib) return Promise.resolve(lib);
+        return Promise.reject(new Error('pdf-lib ist nicht geladen (src/vendor/pdf-lib.min.js fehlt)'));
     }
 
     // --- Feature-Platzhalter, siehe Teil 2 ---

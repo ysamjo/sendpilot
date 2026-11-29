@@ -13,6 +13,30 @@ const {
 const SETTINGS_KEY = 'sendpilot.settings';
 const HISTORY_KEY = 'sendpilot.history';
 const DRAFT_KEY = 'sendpilot.draft';
+const KNS_CONFIG_KEY = 'kns_powertools_config';
+const KNS_CRED_KEY = 'kns_powertools_credentials';
+
+const KNS_DEFAULTS = {
+    saveLogin: true,
+    autoLogin: true,
+    sessionKeepAlive: true,
+    defaultSperrgutNo: true,
+    urlDimensions: true,
+    autoImportEbay: true,
+    autoCheckout: true,
+    alwaysDpd: true,
+    autoDownloadPdf: true,
+    autoCropPdf: true,
+    autoPrintPdf: false,
+    printFormat: 'a4_centered',
+    enablePresets: true,
+    enableCopyTools: true,
+    autoCheckAGB: true,
+    autoAcceptCookies: true,
+    showPanel: false
+};
+
+const KNS_BOOL_KEYS = Object.keys(KNS_DEFAULTS).filter((k) => typeof KNS_DEFAULTS[k] === 'boolean');
 
 const DEFAULTS = {
     quickProvider: 'paketda',
@@ -176,6 +200,70 @@ function bind() {
     });
 }
 
+// --- Klick-n-Schick PowerTools ----------------------------------------
+
+let knsConfig = Object.assign({}, KNS_DEFAULTS);
+
+function knsMsg(text, kind = 'ok') {
+    const el = $('#kns-msg');
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = text;
+    el.className = `msg ${kind}`;
+}
+
+function renderKnsConfig() {
+    KNS_BOOL_KEYS.forEach((key) => {
+        const el = $(`#kns_${key}`);
+        if (el) el.checked = Boolean(knsConfig[key]);
+    });
+    const fmt = $('#kns_printFormat');
+    if (fmt) fmt.value = knsConfig.printFormat || 'a4_centered';
+}
+
+async function loadKnsConfig() {
+    if (!$('#kns-card')) return;
+    const local = await chrome.storage.local.get(KNS_CONFIG_KEY);
+    knsConfig = Object.assign({}, KNS_DEFAULTS, local[KNS_CONFIG_KEY] || {});
+    renderKnsConfig();
+}
+
+async function saveKnsConfig() {
+    const next = {};
+    KNS_BOOL_KEYS.forEach((key) => {
+        const el = $(`#kns_${key}`);
+        next[key] = el ? el.checked : KNS_DEFAULTS[key];
+    });
+    next.printFormat = $('#kns_printFormat')?.value || 'a4_centered';
+    knsConfig = next;
+    await chrome.storage.local.set({ [KNS_CONFIG_KEY]: next });
+    const status = document.createElement('span');
+    status.textContent = ' gespeichert';
+    status.className = 'saved-flash';
+    document.body.appendChild(status);
+    setTimeout(() => status.remove(), 1200);
+}
+
+function bindKns() {
+    if (!$('#kns-card')) return;
+    KNS_BOOL_KEYS.forEach((key) => {
+        $(`#kns_${key}`)?.addEventListener('change', saveKnsConfig);
+    });
+    $('#kns_printFormat')?.addEventListener('change', saveKnsConfig);
+
+    $('#kns-clear-creds')?.addEventListener('click', async () => {
+        await chrome.storage.local.remove(KNS_CRED_KEY);
+        knsMsg('Gespeicherte Klick-n-Schick-Zugangsdaten wurden gelöscht.', 'ok');
+    });
+
+    $('#kns-reset')?.addEventListener('click', async () => {
+        knsConfig = Object.assign({}, KNS_DEFAULTS);
+        renderKnsConfig();
+        await chrome.storage.local.set({ [KNS_CONFIG_KEY]: knsConfig });
+        knsMsg('Standardwerte wiederhergestellt.', 'ok');
+    });
+}
+
 // --- eBay-API ---------------------------------------------------------
 
 const ebay = window.sendPilotEbay;
@@ -308,7 +396,9 @@ async function startOptions() {
     if (!$('#quick-provider')) return;
     $('#version').textContent = `v${chrome.runtime.getManifest().version}`;
     bind();
+    bindKns();
     await loadSettings();
+    await loadKnsConfig();
     updateCalc();
     await renderUsage();
     await initEbay();

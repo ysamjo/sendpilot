@@ -241,6 +241,58 @@ async function pushEbayOrder(order) {
     await chrome.storage.local.set({ [EBAY_KEY]: filtered.slice(0, EBAY_LIMIT) });
 }
 
+/**
+ * Verlängert Session- und Consent-Cookies für klick-n-schick.com auf 1 Jahr
+ * (Extension-Äquivalent zu GM_cookie im Userscript).
+ */
+async function persistKnsCookies() {
+    if (!chrome.cookies) return { extended: 0 };
+    const cookies = await chrome.cookies.getAll({ domain: 'klick-n-schick.com' });
+    const oneYearLater = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
+    let extended = 0;
+
+    for (const cookie of cookies) {
+        const lowerName = (cookie.name || '').toLowerCase();
+        const isKnsSession = lowerName === 'asp.net_sessionid'
+            || lowerName === '.aspxauth'
+            || lowerName.startsWith('kns')
+            || lowerName.startsWith('bps');
+        const isConsent = lowerName.startsWith('bpscookies');
+        const isSession = cookie.session || !cookie.expirationDate || cookie.expirationDate <= 0;
+        if (!isConsent && !(isSession && isKnsSession)) continue;
+
+        const cleanDomain = (cookie.domain || 'www.klick-n-schick.com').replace(/^\./, '');
+        const url = `${cookie.secure ? 'https' : 'http'}://${cleanDomain}${cookie.path || '/'}`;
+        const details = {
+            url,
+            name: cookie.name,
+            value: cookie.value,
+            path: cookie.path || '/',
+            secure: Boolean(cookie.secure),
+            httpOnly: Boolean(cookie.httpOnly),
+            expirationDate: oneYearLater
+        };
+        if (!cookie.hostOnly && cookie.domain) {
+            details.domain = cookie.domain;
+        }
+        if (cookie.sameSite && cookie.sameSite !== 'unspecified') {
+            if (cookie.sameSite !== 'no_restriction' || details.secure) {
+                details.sameSite = cookie.sameSite;
+            }
+        }
+        if (cookie.storeId) {
+            details.storeId = cookie.storeId;
+        }
+        try {
+            await chrome.cookies.set(details);
+            extended += 1;
+        } catch (err) {
+            console.warn(`[SendPilot] Cookie ${cookie.name} konnte nicht verlängert werden:`, err);
+        }
+    }
+    return { extended };
+}
+
 // --- Aktionen ---
 
 chrome.action.onClicked.addListener(async () => {
@@ -278,6 +330,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     if (message.type === 'SENDPILOT_OPEN') {
         chrome.tabs.create({ url: message.url }).then((tab) => sendResponse({ ok: true, tabId: tab.id }));
+        return true;
+    }
+
+    if (message.type === 'SENDPILOT_PERSIST_COOKIES') {
+        persistKnsCookies()
+            .then((res) => sendResponse({ ok: true, ...res }))
+            .catch((error) => sendResponse({ ok: false, error: String(error) }));
         return true;
     }
 
