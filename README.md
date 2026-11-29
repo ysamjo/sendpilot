@@ -88,8 +88,9 @@ Shortcut fürs Popup: `Alt+Shift+P` (änderbar unter `chrome://extensions/shortc
 | --- | --- |
 | `manifest.json` | MV3-Manifest, Content-Scripts, Popup, Optionsseite, Shortcut |
 | `src/background.js` | Service Worker: Tabs öffnen, Verlauf, URL-Bau |
-| `src/paketda.js` | Port des Paketda-Userscripts v2.4 |
-| `src/klick-n-schick.js` | Port der Klick-n-Schick PowerTools v1.3.0 (aus `*.part1.js` + `*.part2.js` gebaut) |
+| `src/paketda.js` | Port des Paketda-Userscripts v2.4.1 |
+| `src/vendor/pdf-lib.min.js` | Lokal gebündelte `pdf-lib@1.17.1` für PDF-Zuschnitt & Direkt-Druck im Isolated World |
+| `src/klick-n-schick.js` | Port der Klick-n-Schick PowerTools v1.4.2 (aus `*.part1.js` + `*.part2.js` gebaut) |
 | `popup/*` | Popup (Eingabe, Anbieter, Verlauf) und Optionsseite (Settings, Live-Rechner) |
 | `popup/lib.js` | Geteilte Rechen-/URL-Logik (auch von Tests genutzt) |
 | `popup/ebay-api.js` | eBay OAuth + Sell Fulfillment API (getOrders) |
@@ -99,12 +100,10 @@ Shortcut fürs Popup: `Alt+Shift+P` (änderbar unter `chrome://extensions/shortc
 
 ## Unterschiede zur Userscript-Fassung
 
-- `GM_*`-APIs → `chrome.storage` (Einstellungen in `sync`, Verlauf/Zugangsdaten in `local`).
-- `pdf-lib` wird erst beim Zuschneiden geladen (kein `@require` beim Seitenstart).
-- Maß-Übernahme via URL-Parameter funktioniert unverändert; zusätzlich meldet das Content-Script
-  benutzte Pakete an den Verlauf.
-- Das schwebende Einstellungs-Panel von Klick-n-Schick ist standardmäßig aus (Settings liegen jetzt in der
-  Optionsseite); per `showPanel` wieder aktivierbar.
+- `GM_*`-APIs → `chrome.storage` (Einstellungen in `sync`, Klick-n-Schick-PowerTools/Verlauf/Zugangsdaten in `local`) und `chrome.cookies` (Session- & Consent-Cookie-Persistenz über den Service Worker).
+- `pdf-lib` ist lokal unter `src/vendor/pdf-lib.min.js` gebündelt (funktioniert offline und direkt im MV3 Isolated World).
+- Maß-Übernahme via URL-Parameter funktioniert unverändert (inkl. Packstück-Popup-Iframe dank `all_frames: true`); zusätzlich meldet das Content-Script benutzte Pakete an den Verlauf.
+- Alle Klick-n-Schick-PowerTools-Optionen liegen direkt in *Einstellungen → Klick-n-Schick PowerTools*; das schwebende Panel auf `klick-n-schick.com` lässt sich dort per Checkbox ebenfalls aktivieren.
 
 ## Bauen und prüfen
 

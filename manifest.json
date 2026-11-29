@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SendPilot – Paketmaße einmal eingeben",
   "short_name": "SendPilot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt1Kp0nQ0c0h7M0SxU3fm7RKrD7kSPHdcvJTeHwXLnH1uXGxWr6Jq5tJvrObEyjcXWd3I2sgbqIQZF6Ir0/rJg9ryNWsVXLdO3bvNV8YMz2qNVvCEwBaQrL7hmXpssqzCRXazPzz4OkVJrC3NylFT4bvzYOTzAF5CBQTyHHSXyjATii2vGUgvxQ0fMaTEAVz8z4TJCkFYcnDMKqLdO0xrz5xUfG0V0MUyTzBxAcnkXwGSM4dOh8TADihQvb+Q07mqEfvAGxYY9VWc6qr6CmuH4HqXlXcToY2GBkPuFrw55Ru0uzXi9BvIcRj3TGPCS6l1XKuC1Bsvcwq7oRT9hwIDAQAB",
   "description": "Maße & Gewicht einmal eintippen: SendPilot öffnet damit Paketda-Preisvergleich, Klick-n-Schick, Packlink, DHL & Co. mit vorausgefüllten Daten.",
   "minimum_chrome_version": "116",
@@ -32,7 +32,8 @@
   "permissions": [
     "storage",
     "activeTab",
-    "identity"
+    "identity",
+    "cookies"
   ],
   "host_permissions": [
     "https://www.paketda.de/*",
@@ -64,8 +65,20 @@
         "https://klick-n-schick.com/portal/*"
       ],
       "js": [
+        "src/vendor/pdf-lib.min.js"
+      ],
+      "all_frames": false,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.klick-n-schick.com/*",
+        "https://klick-n-schick.com/*"
+      ],
+      "js": [
         "src/klick-n-schick.js"
       ],
+      "all_frames": true,
       "run_at": "document_idle"
     },
     {

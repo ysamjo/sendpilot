@@ -1,10 +1,9 @@
 /* Teil 1/2 – Klick-n-Schick PowerTools (Chrome-Extension-Variante)
  *
- * Portiert aus dem Userscript `Klick-n-Schick.user.js` v1.3.0.
+ * Portiert aus dem Userscript `Klick-n-Schick.user.js` v1.4.2.
  * Unterschiede zur Userscript-Fassung:
- *  - `GM_*`-APIs durch `chrome.storage.local` / `fetch` ersetzt (Setting-Sync via Storage-Listener)
- *  - pdf-lib wird nicht mehr per @require geladen, sondern lazy von jsdelivr (mit lokalem
- *    OffscreenDocument-Fallback) – spart Startzeit und funktioniert offline nach dem 1. Laden
+ *  - `GM_*`-APIs durch `chrome.storage.local` / `chrome.cookies` / `fetch` ersetzt
+ *  - `pdf-lib` wird lokal gebündelt (`src/vendor/pdf-lib.min.js`) im Isolated World geladen
  *  - Maße aus URL-Parametern werden an SendPilot zurückgemeldet (gleiche Session)
  */
 
@@ -26,6 +25,7 @@
     const defaults = {
         saveLogin: true,
         autoLogin: true,
+        sessionKeepAlive: true,
         defaultSperrgutNo: true,
         urlDimensions: true,
         autoImportEbay: true,
@@ -217,31 +217,11 @@
         }, duration);
     }
 
-    // --- 4. Lazy-Loader für pdf-lib ---
-    const PDFLIB_URL = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
-    let pdfLibPromise = null;
-
+    // --- 4. Zugriff auf lokal gebündelte pdf-lib (src/vendor/pdf-lib.min.js) ---
     function loadPdfLib() {
-        if (window.PDFLib) return Promise.resolve(window.PDFLib);
-        if (pdfLibPromise) return pdfLibPromise;
-
-        pdfLibPromise = new Promise((resolve, reject) => {
-            const script = document.createElement('script');
-            script.src = PDFLIB_URL;
-            script.async = true;
-            script.onload = () => {
-                if (window.PDFLib) resolve(window.PDFLib);
-                else reject(new Error('pdf-lib wurde geladen, ist aber nicht verfügbar'));
-            };
-            script.onerror = () => reject(new Error('pdf-lib konnte nicht geladen werden (offline?)'));
-            (document.head || document.documentElement).appendChild(script);
-            setTimeout(() => reject(new Error('pdf-lib Timeout')), 15000);
-        }).catch((error) => {
-            pdfLibPromise = null;
-            throw error;
-        });
-
-        return pdfLibPromise;
+        const lib = window.PDFLib || (typeof PDFLib !== 'undefined' ? PDFLib : null);
+        if (lib) return Promise.resolve(lib);
+        return Promise.reject(new Error('pdf-lib ist nicht geladen (src/vendor/pdf-lib.min.js fehlt)'));
     }
 
     // --- Feature-Platzhalter, siehe Teil 2 ---
@@ -278,8 +258,8 @@
 })();
 /* Teil 2/2 – Klick-n-Schick PowerTools (Chrome-Extension-Variante)
  *
- * Feature-Blöcke 4–16, übernommen aus dem Userscript v1.3.0.
- * Nötige Anpassungen: chrome.storage statt GM_*, pdf-lib via Lazy-Loader,
+ * Feature-Blöcke 4–16, übernommen aus dem Userscript v1.4.2.
+ * Nötige Anpassungen: chrome.storage / chrome.cookies statt GM_*, lokal gebündelte pdf-lib,
  * Konfigurations-Sync über den Storage-Listener aus Teil 1.
  */
 
@@ -353,10 +333,56 @@
                 setupLoginEnhancements();
             }
         });
+
+        extension?.storage.onChanged.addListener((changes, area) => {
+            if (area !== 'local' || !changes[CRED_KEY]) return;
+            const next = changes[CRED_KEY].newValue || null;
+            savedCredentials = next;
+            try {
+                if (next) sessionStorage.setItem('kns_credentials_cached', JSON.stringify(next));
+                else sessionStorage.removeItem('kns_credentials_cached');
+            } catch (e) {}
+        });
     } catch (e) {}
 
-    // --- 4. FEATURE: Login speichern & Auto-Login ---
+    // --- 4. FEATURE: Login speichern & lückenloser Auto-Login ---
+    function bindLogoutCooldown() {
+        if (isIframe) return;
+        const logoutBtn = document.querySelector('#ContentPlaceHolder1_loginpanel_btnLogout, input[name*="btnLogout"]');
+        if (logoutBtn && logoutBtn.dataset.knsLogoutBound !== 'true') {
+            logoutBtn.dataset.knsLogoutBound = 'true';
+            logoutBtn.addEventListener('click', () => {
+                try {
+                    sessionStorage.setItem('kns_manual_logout', '1');
+                } catch (e) {}
+            });
+        }
+    }
+
+    function handlePostLoginRedirect() {
+        if (isIframe) return;
+        const isLoggedIn = !!document.querySelector('#ContentPlaceHolder1_loginpanel_btnLogout, input[name*="btnLogout"]');
+        if (!isLoggedIn) return;
+
+        bindLogoutCooldown();
+        try {
+            sessionStorage.removeItem('kns_manual_logout');
+        } catch (e) {}
+
+        const intended = sessionStorage.getItem('kns_intended_destination');
+        if (intended) {
+            sessionStorage.removeItem('kns_intended_destination');
+            if (window.location.href !== intended) {
+                showToast('⚡ Zurück zum gewünschten Bereich...', 'info', 1500);
+                setTimeout(() => {
+                    window.location.replace(intended);
+                }, 250);
+            }
+        }
+    }
+
     function setupLoginEnhancements() {
+        handlePostLoginRedirect();
         if (!config.saveLogin) return;
 
         const userInputs = document.querySelectorAll(`
@@ -379,6 +405,55 @@
             userInput.setAttribute('autocomplete', 'username');
             passInput.setAttribute('autocomplete', 'current-password');
             if (form) form.setAttribute('autocomplete', 'on');
+
+            const savedCreds = savedCredentials;
+            if (savedCreds && savedCreds.username && userInput.dataset.knsCredsApplied !== 'true') {
+                userInput.dataset.knsCredsApplied = 'true';
+                if (!userInput.value) {
+                    userInput.value = savedCreds.username;
+                    userInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    userInput.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+                if (savedCreds.password && !passInput.value) {
+                    passInput.value = savedCreds.password;
+                    passInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    passInput.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+
+                // Lückenloser Auto-Login im Top-Frame (nicht nach manuellem Logout)
+                const manualLogout = sessionStorage.getItem('kns_manual_logout') === '1';
+                if (!isIframe && !manualLogout && config.autoLogin && savedCreds.username && savedCreds.password) {
+                    const submitBtn = document.querySelector(`
+                        #ContentPlaceHolder1_loginpanel_btnLogin,
+                        input[type="submit"][name*="btnLogin"],
+                        input[type="submit"][id*="btnLogin"],
+                        input[type="submit"][value*="anmelden" i]
+                    `);
+                    const lblError = document.querySelector('#ContentPlaceHolder1_loginpanel_lblError');
+                    const hasError = lblError && lblError.innerText.trim().length > 0;
+                    const alreadyLoggedIn = !!document.querySelector('#ContentPlaceHolder1_loginpanel_btnLogout, input[name*="btnLogout"]');
+
+                    if (submitBtn && !alreadyLoggedIn && !hasError) {
+                        const lastAttempt = Number.parseInt(sessionStorage.getItem('kns_last_autologin_time') || '0', 10);
+                        const now = Date.now();
+                        // 8 Sekunden Throttle gegen Endlosschleifen
+                        if (now - lastAttempt > 8000) {
+                            sessionStorage.setItem('kns_last_autologin_time', String(now));
+
+                            const currentHref = window.location.href;
+                            const lowerHref = currentHref.toLowerCase();
+                            if (!lowerHref.includes('default.aspx') && !lowerHref.includes('login') && !lowerHref.endsWith('/portal/')) {
+                                sessionStorage.setItem('kns_intended_destination', currentHref);
+                            }
+
+                            showToast('⚡ Automatischer Login läuft...', 'info', 1500);
+                            setTimeout(() => {
+                                submitBtn.click();
+                            }, 350);
+                        }
+                    }
+                }
+            }
 
             if (userInput.dataset.knsInitialized === 'true') return;
             userInput.dataset.knsInitialized = 'true';
@@ -403,25 +478,19 @@
 
             const label = document.createElement('label');
             label.htmlFor = checkbox.id;
-            label.textContent = 'Zugangsdaten merken (Userscript Auto-Fill)';
+            label.textContent = 'Zugangsdaten merken (SendPilot Auto-Fill)';
             label.style.cursor = 'pointer';
             label.style.fontWeight = '600';
 
             container.appendChild(checkbox);
             container.appendChild(label);
 
-            const savedCreds = savedCredentials;
             if (savedCreds && savedCreds.username) {
-                userInput.value = savedCreds.username;
-                if (savedCreds.password) {
-                    passInput.value = savedCreds.password;
-                }
-
                 const deleteLink = document.createElement('a');
                 deleteLink.href = '#';
                 deleteLink.textContent = '[Löschen]';
                 deleteLink.style.cssText = 'color:#e53e3e;text-decoration:underline;margin-left:6px;cursor:pointer;';
-                deleteLink.title = 'Gespeicherte Zugangsdaten aus dem Userscript entfernen';
+                deleteLink.title = 'Gespeicherte Zugangsdaten aus SendPilot entfernen';
                 deleteLink.addEventListener('click', (e) => {
                     e.preventDefault();
                     if (confirm('Gespeicherte Zugangsdaten wirklich entfernen?')) {
@@ -433,20 +502,6 @@
                     }
                 });
                 container.appendChild(deleteLink);
-
-                if (config.autoLogin && savedCreds.username && savedCreds.password) {
-                    const submitBtn = form?.querySelector('input[type="submit"][name*="btnLogin"], input.btncheck, input.btncheckblue');
-                    const isLoginPage = currentPath.includes('login') || document.querySelector('#ContentPlaceHolder1_boxPWAendern');
-                    const hasAttempted = sessionStorage.getItem('kns_autologin_attempted');
-
-                    if (submitBtn && isLoginPage && !hasAttempted) {
-                        sessionStorage.setItem('kns_autologin_attempted', 'true');
-                        showToast('Auto-Login in 1 Sekunde...', 'info', 1200);
-                        setTimeout(() => {
-                            submitBtn.click();
-                        }, 800);
-                    }
-                }
             }
 
             const parentRow = passInput.closest('tr, li, div');
@@ -467,7 +522,7 @@
                 }
             };
 
-            const submitBtn = form?.querySelector('input[type="submit"][name*="btnLogin"], input.btncheck, input.btncheckblue');
+            const submitBtn = form?.querySelector('#ContentPlaceHolder1_loginpanel_btnLogin, input[type="submit"][name*="btnLogin"], input.btncheck, input.btncheckblue');
             if (submitBtn) {
                 submitBtn.addEventListener('click', saveHandler);
             }
@@ -475,6 +530,55 @@
                 form.addEventListener('submit', saveHandler);
             }
         });
+    }
+
+    // --- 4.5 FEATURE: Session Keep-Alive & Cookie-Persistenz ---
+    function setupSessionKeepAlive() {
+        if (window._knsKeepAliveStarted || isIframe) return;
+        window._knsKeepAliveStarted = true;
+
+        // Alle 8 Minuten Hintergrund-Request senden, damit die ASP.NET-Session (20 min Timeout) nicht verfällt
+        const KEEP_ALIVE_INTERVAL = 8 * 60 * 1000;
+
+        setInterval(async () => {
+            if (!config.sessionKeepAlive) return;
+            const isLoggedIn = !!document.querySelector('#ContentPlaceHolder1_loginpanel_btnLogout, input[name*="btnLogout"]');
+            if (!isLoggedIn) return;
+
+            try {
+                await fetch('/portal/', {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    cache: 'no-store'
+                });
+                console.log('[KnS] Session Keep-Alive Ping erfolgreich gesendet');
+            } catch (err) {
+                console.warn('[KnS] Session Keep-Alive fehlgeschlagen:', err);
+            }
+        }, KEEP_ALIVE_INTERVAL);
+
+        persistCookiesLongTerm();
+    }
+
+    function persistCookiesLongTerm() {
+        if (config.autoAcceptCookies) {
+            try {
+                const expires = 'expires=' + new Date(Date.now() + 365 * 86400000).toUTCString();
+                document.cookie = `bpscookiesaccept=1; path=/; ${expires}; SameSite=Lax`;
+                document.cookie = `bpscookiesfunktional=1; path=/; ${expires}; SameSite=Lax`;
+                document.cookie = `bpscookiesstatistiken=1; path=/; ${expires}; SameSite=Lax`;
+                document.cookie = `bpscookiesmarketing=1; path=/; ${expires}; SameSite=Lax`;
+            } catch (e) {}
+        }
+
+        if (config.sessionKeepAlive) {
+            try {
+                if (extension) {
+                    extension.runtime.sendMessage({ type: 'SENDPILOT_PERSIST_COOKIES' }, () => void extension.runtime.lastError);
+                }
+            } catch (e) {}
+        }
     }
 
     // --- 5. FEATURE: Sperrgut standardmäßig auf NEIN ---
@@ -1743,7 +1847,7 @@
 
     // --- 14c. Linke Info-Sidebar mit Telefonnummer entfernen (mehr Platz für Tabellen) ---
     function setupRemovePhoneSidebar() {
-        if (isIframe) return;
+        if (isIframe || !currentPath.startsWith('/portal')) return;
         const leftCells = document.querySelectorAll('table.tablecontent td.left');
         if (!leftCells.length) return;
 
@@ -1798,7 +1902,11 @@
 
     // --- 15. Floating Control Panel (Status & Settings) ---
     function setupControlPanel() {
-        if (!config.showPanel) return;
+        if (!config.showPanel) {
+            document.getElementById('kns-powertools-panel')?.remove();
+            document.getElementById('kns-powertools-modal')?.remove();
+            return;
+        }
         if (isIframe || document.getElementById('kns-powertools-panel')) return;
 
         const button = document.createElement('div');
@@ -1898,7 +2006,15 @@
                     <hr style="border:0;border-top:1px solid #f3f4f6;margin:4px 0;">
                     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                         <input type="checkbox" id="cfg_saveLogin" ${config.saveLogin ? 'checked' : ''}>
-                        <span>Login speichern & Auto-Fill</span>
+                        <span><strong>Zugangsdaten merken</strong> & Auto-Fill</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        <input type="checkbox" id="cfg_autoLogin" ${config.autoLogin ? 'checked' : ''}>
+                        <span><strong>Auto-Login</strong> (sofort anmelden, wenn ausgeloggt)</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        <input type="checkbox" id="cfg_sessionKeepAlive" ${config.sessionKeepAlive ? 'checked' : ''}>
+                        <span><strong>Session aktiv halten</strong> (Keep-Alive Ping alle 8 min)</span>
                     </label>
                     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                         <input type="checkbox" id="cfg_urlDimensions" ${config.urlDimensions ? 'checked' : ''}>
@@ -1917,7 +2033,7 @@
                     <button id="kns-clear-creds" style="background:#fee2e2;border:1px solid #f87171;color:#b91c1c;padding:4px 8px;border-radius:4px;cursor:pointer;font-size:11px;">
                         Gespeicherte Logins löschen
                     </button>
-                    <span style="font-size:11px;color:#9ca3af;">v1.3.0</span>
+                    <span style="font-size:11px;color:#9ca3af;">v1.4.2</span>
                 </div>
             `;
 
@@ -1934,6 +2050,8 @@
                 'cfg_enablePresets',
                 'cfg_enableCopyTools',
                 'cfg_saveLogin',
+                'cfg_autoLogin',
+                'cfg_sessionKeepAlive',
                 'cfg_urlDimensions',
                 'cfg_autoImportEbay',
                 'cfg_autoCheckout'
@@ -1979,6 +2097,7 @@
     }
     function runAll() {
         setupLoginEnhancements();
+        setupSessionKeepAlive();
         setupDefaultSperrgutNo();
         setupPresetsInPopup();
         applyDimensions();

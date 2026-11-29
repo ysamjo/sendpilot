@@ -261,7 +261,14 @@ button {
     font-size: 11px;
 }
 
-/* --- eBay-API --- */
+/* --- eBay-API & KnS PowerTools --- */
+.grid2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 8px 16px;
+    margin: 10px 0 12px;
+}
+
 .grid3 {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
