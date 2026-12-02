@@ -13,6 +13,31 @@
     if (window.__sendPilotPaketdaLoaded) return;
     window.__sendPilotPaketdaLoaded = true;
 
+    // --- 0. Preisvergleich direkt auslösen, wenn vollständige Maße per URL ankommen ---
+    const AUTO_SUBMIT_GUARD_KEY = 'sendpilot.paketda.autosubmit';
+    const params = new URLSearchParams(window.location.search);
+    const hasCompleteUrlParams = ['laenge', 'breite', 'hoehe', 'gewicht'].every((key) => {
+        const value = Number.parseFloat(String(params.get(key) || '').replace(',', '.'));
+        return Number.isFinite(value) && value > 0;
+    });
+    const hasResultSection = Boolean(
+        document.querySelector('#desktop_tabelle, #tabelle_porto_online, #ergebnis')
+    );
+    if (hasCompleteUrlParams && params.get('action') !== 'submit' && !hasResultSection) {
+        let alreadyTried = false;
+        try {
+            alreadyTried = sessionStorage.getItem(AUTO_SUBMIT_GUARD_KEY) === window.location.search;
+            if (!alreadyTried) sessionStorage.setItem(AUTO_SUBMIT_GUARD_KEY, window.location.search);
+        } catch (e) {}
+        if (!alreadyTried) {
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.set('action', 'submit');
+            if (!nextUrl.hash) nextUrl.hash = '#ergebnis';
+            window.location.replace(nextUrl.toString());
+            return;
+        }
+    }
+
     const KNS_URL = 'https://www.klick-n-schick.com/portal/paketschein/paketversand';
     const KNS_LOGO = 'https://www.klick-n-schick.com/images/portal/logo.png';
     const PACKLINK_URL = 'https://paypal.packlink.com/de/private/shipments/create/info';
@@ -39,13 +64,33 @@
     observer.observe(document.body, { childList: true, subtree: true });
 
     // --- 2. Maße, Gewicht und Zielland lesen ---
-    const params = new URLSearchParams(window.location.search);
-
-    function readNumber(name) {
-        const input = document.querySelector(`[name="${name}"]`)
+    function findField(name) {
+        return document.querySelector(`[name="${name}"]`)
             || document.getElementById(name)
             || document.querySelector(`input[name*="${name}" i]`);
-        const rawValue = input?.value || params.get(name) || '';
+    }
+
+    ['laenge', 'breite', 'hoehe', 'gewicht'].forEach((name) => {
+        const input = findField(name);
+        if (!input) return;
+        input.addEventListener('change', () => {
+            input.dataset.sendpilotChanged = '1';
+        });
+    });
+
+    function readNumber(name) {
+        const input = findField(name);
+        const paramNum = params.has(name)
+            ? Number.parseFloat(String(params.get(name) || '').replace(',', '.'))
+            : NaN;
+        const hasMatchingOption = input?.tagName === 'SELECT' && Number.isFinite(paramNum)
+            ? Array.from(input.options).some((opt) => Number.parseFloat(opt.value) === paramNum)
+            : false;
+        const isUnmatchedSelect = input?.tagName === 'SELECT'
+            && !input.dataset.sendpilotChanged
+            && Number.isFinite(paramNum)
+            && !hasMatchingOption;
+        const rawValue = (isUnmatchedSelect ? params.get(name) : input?.value) || params.get(name) || '';
         return Number.parseFloat(String(rawValue).replace(',', '.'));
     }
 

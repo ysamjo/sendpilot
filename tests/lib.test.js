@@ -1,6 +1,9 @@
 /* Selbsttests für popup/lib.js – Aufruf: node tests/lib.test.js */
 
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const lib = require('../popup/lib.js');
 
 let passed = 0;
@@ -56,17 +59,66 @@ check('URL-Parameter sind sortiert und vollständig', () => {
     assert.strictEqual(params.get('gewicht'), '5');
 });
 
-check('Paketda-URL enthält Maße und Gewicht', () => {
+check('Paketda-URL enthält Maße, Gewicht und startet Preisvergleich direkt', () => {
     const url = new URL(lib.buildUrl('paketda', pkg));
     assert.strictEqual(url.hostname, 'www.paketda.de');
     assert.strictEqual(url.pathname, '/paket-preis-rechner.php');
     assert.strictEqual(url.searchParams.get('laenge'), '60');
     assert.strictEqual(url.searchParams.get('gewicht'), '5');
+    assert.strictEqual(url.searchParams.get('action'), 'submit');
+    assert.strictEqual(url.hash, '#ergebnis');
 });
 
-check('Paketda-URL hängt Zielland nur außerhalb DE an', () => {
-    assert.strictEqual(new URL(lib.buildUrl('paketda', pkg, 'DE')).searchParams.has('land'), false);
-    assert.strictEqual(new URL(lib.buildUrl('paketda', pkg, 'AT')).searchParams.get('land'), 'AT');
+check('Paketda-URL startet keinen Preisvergleich bei unvollständigen oder leeren Maßen', () => {
+    const partial = new URL(lib.buildUrl('paketda', { laenge: 60, breite: 40 }));
+    assert.strictEqual(partial.searchParams.get('laenge'), '60');
+    assert.strictEqual(partial.searchParams.has('action'), false);
+    assert.strictEqual(partial.hash, '');
+
+    const empty = new URL(lib.buildUrl('paketda', {}));
+    assert.strictEqual(empty.href, 'https://www.paketda.de/paket-preis-rechner.php');
+    assert.strictEqual(empty.searchParams.has('action'), false);
+    assert.strictEqual(empty.hash, '');
+});
+
+check('Paketda-URL bildet ISO-Zielländer auf Paketda-Slugs ab und startet Vergleich', () => {
+    const de = new URL(lib.buildUrl('paketda', pkg, 'DE'));
+    assert.strictEqual(de.searchParams.has('land'), false);
+    assert.strictEqual(de.searchParams.get('action'), 'submit');
+    assert.strictEqual(de.hash, '#ergebnis');
+
+    for (const [iso, slug] of [['AT', 'oesterreich'], ['CH', 'schweiz'], ['NL', 'niederlande'], ['FR', 'frankreich']]) {
+        const url = new URL(lib.buildUrl('paketda', pkg, iso));
+        assert.strictEqual(url.searchParams.get('land'), slug);
+        assert.strictEqual(url.searchParams.get('action'), 'submit');
+        assert.strictEqual(url.hash, '#ergebnis');
+    }
+
+    const unknown = new URL(lib.buildUrl('paketda', pkg, 'ZZ'));
+    assert.strictEqual(unknown.searchParams.get('land'), 'ZZ');
+    assert.strictEqual(unknown.searchParams.has('action'), false);
+    assert.strictEqual(unknown.hash, '');
+});
+
+check('Service-Worker buildUrl für Paketda ist identisch zu popup/lib.js', () => {
+    const bgSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
+    const noop = () => {};
+    const context = {
+        URLSearchParams,
+        chrome: {
+            action: { onClicked: { addListener: noop } },
+            runtime: { onMessage: { addListener: noop }, onInstalled: { addListener: noop } },
+            storage: { sync: { get: noop, set: noop }, local: { get: noop, set: noop } },
+            tabs: { create: noop }
+        }
+    };
+    vm.runInNewContext(`${bgSource}\nthis.__buildUrl = buildUrl;`, context);
+    for (const [inputPkg, country] of [[pkg, 'DE'], [pkg, 'AT'], [pkg, 'ZZ'], [{ laenge: 60 }, 'DE'], [{}, 'DE']]) {
+        assert.strictEqual(
+            context.__buildUrl('paketda', inputPkg, country),
+            lib.buildUrl('paketda', inputPkg, country)
+        );
+    }
 });
 
 check('Klick-n-Schick-URL nutzt erwartete Parameter', () => {

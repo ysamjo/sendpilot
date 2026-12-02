@@ -8,9 +8,9 @@ Versand-Portalen.
 
 1. **Toolbar-Popup mit Maß-Eingabe** (L × B × H + Gewicht), Presets, Verlauf und Live-Kennzahlen:
    Gurtmaß, Volumengewicht, Frachtgewicht, Brief-Klasse (Standard-/Groß-/Maxibrief).
-2. **Ein Klick zu Paketda**: `https://www.paketda.de/paket-preis-rechner.php?laenge=…&breite=…&hoehe=…&gewicht=…`
-   – die Werte sind dort vorausgefüllt, das Userscript-Verhalten (Klick-n-Schick-Angebot, Packlink-Richtpreis,
-   Novapost-Rabatt, Buttons, Adblock-Entferner) läuft als Content-Script weiter.
+2. **Ein Klick zu Paketda**: `https://www.paketda.de/paket-preis-rechner.php?laenge=…&breite=…&hoehe=…&gewicht=…&action=submit#ergebnis`
+   – bei vollständigen Maßen startet der Preisvergleich direkt ohne zweiten Klick, das Userscript-Verhalten
+   (Klick-n-Schick-Angebot, Packlink-Richtpreis, Novapost-Rabatt, Buttons, Adblock-Entferner) läuft als Content-Script weiter.
 3. **Klick-n-Schick PowerTools** als Content-Script: PDF-Zuschnitt/Zentrierung, LEGO-Presets, Sperrgut = Nein,
    eBay-Auto-Import, DPD-Vorauswahl, Adress-/Tracking-Kopierer, Warenkorb → Kasse.
 4. **Weitere Paketdienste** mit einem Klick: Packlink, DHL Online-Porto, Hermes, DPD, GLS, UPS, Deutsche Post.
