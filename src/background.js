@@ -70,11 +70,52 @@ function urlParams(pkg) {
     return params;
 }
 
+const PAKETDA_COUNTRIES = {
+    AT: 'oesterreich',
+    BE: 'belgien',
+    CH: 'schweiz',
+    DK: 'daenemark',
+    ES: 'spanien',
+    FR: 'frankreich',
+    GB: 'england',
+    IT: 'italien',
+    LU: 'luxemburg',
+    NL: 'niederlande',
+    PL: 'polen',
+    SE: 'schweden',
+    UK: 'england',
+    US: 'usa'
+};
+
+function resolvePaketdaCountry(country) {
+    if (!country) return { domestic: true, slug: null };
+    const trimmed = String(country).trim();
+    if (!trimmed || /^(de|deutschland|germany)$/i.test(trimmed)) {
+        return { domestic: true, slug: null };
+    }
+    const upper = trimmed.toUpperCase();
+    if (PAKETDA_COUNTRIES[upper]) {
+        return { domestic: false, slug: PAKETDA_COUNTRIES[upper] };
+    }
+    if (/^[a-z]{3,}$/.test(trimmed)) {
+        return { domestic: false, slug: trimmed };
+    }
+    return { domestic: false, slug: null };
+}
+
 const QUICK_URLS = {
     paketda: (pkg, country) => {
         const params = urlParams(pkg);
-        if (country && country !== 'DE') params.set('land', country);
-        return `https://www.paketda.de/paket-preis-rechner.php?${params.toString()}`;
+        const targetCountry = resolvePaketdaCountry(country);
+        const canSubmit = missingFields(pkg).length === 0
+            && (targetCountry.domestic || Boolean(targetCountry.slug));
+        if (canSubmit) params.set('action', 'submit');
+        if (!targetCountry.domestic) {
+            params.set('land', targetCountry.slug || String(country).trim());
+        }
+        const qs = params.toString();
+        const base = 'https://www.paketda.de/paket-preis-rechner.php';
+        return qs ? `${base}?${qs}${canSubmit ? '#ergebnis' : ''}` : base;
     },
     kns: (pkg) => `https://www.klick-n-schick.com/portal/paketschein/paketversand?${urlParams(pkg).toString()}`,
     packlink: (pkg) => `https://www.packlink.com/de-DE/?laenge=${Number(pkg.laenge) || ''}&breite=${Number(pkg.breite) || ''}&hoehe=${Number(pkg.hoehe) || ''}&gewicht=${Number(pkg.gewicht) || ''}`,
