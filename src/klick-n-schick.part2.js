@@ -119,7 +119,22 @@
                 setTimeout(() => {
                     window.location.replace(intended);
                 }, 250);
+                return;
             }
+        }
+
+        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+            chrome.storage.local.get('kns_pending_destination', (data) => {
+                const pending = data?.kns_pending_destination;
+                if (!pending?.url || Date.now() - (pending.ts || 0) > 120000) return;
+                chrome.storage.local.remove('kns_pending_destination');
+                if (window.location.href !== pending.url) {
+                    showToast('⚡ Weiter zu ' + new URL(pending.url).pathname + '...', 'info', 1500);
+                    setTimeout(() => {
+                        window.location.replace(pending.url);
+                    }, 250);
+                }
+            });
         }
     }
 
@@ -1011,6 +1026,13 @@
             });
 
             span.after(copyBtn);
+            if (name) {
+                const nameEl = document.createElement('span');
+                nameEl.className = 'kns-buyer-name';
+                nameEl.textContent = name;
+                nameEl.style.cssText = 'margin-left: 6px; font-size: 12px; color: #334155; font-weight: 500; vertical-align: middle;';
+                copyBtn.after(nameEl);
+            }
         });
 
         // B) 14-stellige Paket-/Sendungsnummern (DPD) in Tabellen
