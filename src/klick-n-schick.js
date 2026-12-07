@@ -1824,7 +1824,14 @@
     }
 
     // --- 12.5 FEATURE: eBay-Reporting (Multi-Carrier-Erkennung & Sammel-Dialog) ---
-    const KNS_EBAY_CARRIERS = ['DPD', 'DHL', 'Hermes', 'GLS', 'UPS', 'Deutsche Post'];
+    const KNS_EBAY_CARRIERS = [
+        { value: 'DPD', label: 'DPD' },
+        { value: 'DHL', label: 'DHL' },
+        { value: 'Hermes', label: 'Hermes' },
+        { value: 'GLS', label: 'GLS' },
+        { value: 'UPS', label: 'UPS' },
+        { value: 'DeutschePost', label: 'Deutsche Post' }
+    ];
 
     const KNS_CARRIER_TRACKING = [
         {
@@ -2429,8 +2436,27 @@
 
         const orders = Array.isArray(response.orders) ? response.orders : [];
         const reported = Array.isArray(response.reported) ? response.reported : [];
-        if (reported.length || !knsReportedIndex) {
+        const needsReauth = Boolean(response.scopeInfo && response.scopeInfo.needsReauth);
+        modal.dataset.needsReauth = needsReauth ? 'true' : 'false';
+        if (Array.isArray(response.reported) || !knsReportedIndex) {
             knsReportedIndex = new Map(reported.map((entry) => [entry.trackingNumber, entry]));
+        }
+
+        if (needsReauth) {
+            const reauthBox = knsCreate('div', {
+                className: 'sp-ebay-error',
+                text: 'Die bestehende eBay-Verbindung hat nur Lese-Rechte. Bitte einmalig in den SendPilot-Einstellungen neu verbinden, um Sendungsnummern melden zu können.'
+            });
+            const settings = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ebay-open-options',
+                text: 'SendPilot-Einstellungen öffnen'
+            });
+            settings.addEventListener('click', () => {
+                knsSendMessage({ type: 'SENDPILOT_OPEN_OPTIONS' });
+            });
+            body.appendChild(reauthBox);
+            body.appendChild(settings);
         }
 
         const parcels = collectEbayParcels().filter((parcel) => {
@@ -2508,11 +2534,11 @@
             className: 'sp-ebay-carrier-select',
             title: 'Versanddienstleister'
         });
-        KNS_EBAY_CARRIERS.forEach((name) => {
+        KNS_EBAY_CARRIERS.forEach((entry) => {
             carrierSelect.appendChild(knsCreate('option', {
-                value: name,
-                text: name,
-                selected: name === carrier
+                value: entry.value,
+                text: entry.label,
+                selected: entry.value === carrier
             }));
         });
         carrierSelect.value = carrier;
@@ -2639,6 +2665,7 @@
             confirm.disabled = selected === 0
                 || hasDuplicates
                 || missingOrder > 0
+                || modal.dataset.needsReauth === 'true'
                 || modal.dataset.reportingState === 'running'
                 || modal.dataset.reportingState === 'done';
         }
