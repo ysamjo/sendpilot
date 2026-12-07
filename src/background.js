@@ -405,12 +405,19 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 
 // Merkt sich Klick-n-Schick-Unterseiten (z. B. /portal/ebayimport), falls der Server
 // ohne gültige Session per HTTP 302 auf /portal umleitet.
-chrome.tabs?.onUpdated?.addListener((_tabId, changeInfo) => {
-    const url = changeInfo.url;
-    if (!url) return;
+function rememberPendingKnsDestination(url) {
+    if (!url || typeof url !== 'string') return;
     if (!/^https:\/\/(www\.)?klick-n-schick\.com\/portal\/.+/i.test(url)) return;
-    if (/\/portal\/(default\.aspx)?(\?.*)?$/i.test(url)) return;
+    if (/\/portal\/(default\.aspx|login(\.aspx)?)?([?#].*)?$/i.test(url)) return;
     chrome.storage.local.set({
         kns_pending_destination: { url, ts: Date.now() }
     }).catch(() => {});
+}
+
+chrome.tabs?.onCreated?.addListener((tab) => {
+    rememberPendingKnsDestination(tab?.pendingUrl || tab?.url);
+});
+
+chrome.tabs?.onUpdated?.addListener((_tabId, changeInfo, tab) => {
+    rememberPendingKnsDestination(changeInfo?.url || tab?.pendingUrl);
 });

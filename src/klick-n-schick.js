@@ -359,24 +359,100 @@
         }
     }
 
+    let postLoginRedirectInFlight = false;
+
+    function isRedirectablePortalUrl(url) {
+        if (!url || typeof url !== 'string') return false;
+        if (!/^https?:\/\/(www\.)?klick-n-schick\.com\/portal\/.+/i.test(url)) return false;
+        if (/\/portal\/(default\.aspx|login(\.aspx)?)?([?#].*)?$/i.test(url)) return false;
+        return true;
+    }
+
+    function extractReturnUrl(search) {
+        try {
+            const params = new URLSearchParams(search || '');
+            const raw = params.get('ReturnUrl') || params.get('returnurl') || params.get('returnUrl');
+            if (!raw) return null;
+            const resolved = new URL(raw, window.location.origin).href;
+            return isRedirectablePortalUrl(resolved) ? resolved : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function normalizePortalUrl(url) {
+        try {
+            const parsed = new URL(url, window.location.origin);
+            return `${parsed.pathname.toLowerCase().replace(/\/+$/, '')}${parsed.search}`;
+        } catch (e) {
+            return String(url || '').toLowerCase();
+        }
+    }
+
     function handlePostLoginRedirect() {
-        if (isIframe) return;
+        if (isIframe || postLoginRedirectInFlight) return;
         const isLoggedIn = !!document.querySelector('#ContentPlaceHolder1_loginpanel_btnLogout, input[name*="btnLogout"]');
-        if (!isLoggedIn) return;
+        if (!isLoggedIn) {
+            const targetUrl = isRedirectablePortalUrl(window.location.href)
+                ? window.location.href
+                : extractReturnUrl(window.location.search);
+            if (targetUrl) {
+                try {
+                    sessionStorage.setItem('kns_intended_destination', targetUrl);
+                } catch (e) {}
+            }
+            return;
+        }
 
         bindLogoutCooldown();
         try {
             sessionStorage.removeItem('kns_manual_logout');
         } catch (e) {}
 
-        const intended = sessionStorage.getItem('kns_intended_destination');
+        const intended = (() => {
+            try { return sessionStorage.getItem('kns_intended_destination'); } catch (e) { return null; }
+        })();
         if (intended) {
-            sessionStorage.removeItem('kns_intended_destination');
-            if (window.location.href !== intended) {
-                showToast('⚡ Zurück zum gewünschten Bereich...', 'info', 1500);
-                setTimeout(() => {
-                    window.location.replace(intended);
-                }, 250);
+            try { sessionStorage.removeItem('kns_intended_destination'); } catch (e) {}
+            if (isRedirectablePortalUrl(intended)) {
+                try { extension?.storage?.local?.remove('kns_pending_destination'); } catch (e) {}
+                if (normalizePortalUrl(window.location.href) !== normalizePortalUrl(intended)) {
+                    postLoginRedirectInFlight = true;
+                    showToast('⚡ Zurück zum gewünschten Bereich...', 'info', 1500);
+                    setTimeout(() => {
+                        window.location.replace(intended);
+                    }, 250);
+                }
+                return;
+            }
+        }
+
+        if (extension?.storage?.local) {
+            postLoginRedirectInFlight = true;
+            try {
+                extension.storage.local.get('kns_pending_destination', (data) => {
+                    const pending = data?.kns_pending_destination;
+                    if (!pending?.url || Date.now() - (pending.ts || 0) > 300000) {
+                        if (pending) {
+                            try { extension.storage.local.remove('kns_pending_destination'); } catch (e) {}
+                        }
+                        postLoginRedirectInFlight = false;
+                        return;
+                    }
+                    try { extension.storage.local.remove('kns_pending_destination'); } catch (e) {}
+                    if (isRedirectablePortalUrl(pending.url) && normalizePortalUrl(window.location.href) !== normalizePortalUrl(pending.url)) {
+                        let label = pending.url;
+                        try { label = new URL(pending.url).pathname; } catch (e) {}
+                        showToast('⚡ Weiter zu ' + label + '...', 'info', 1500);
+                        setTimeout(() => {
+                            window.location.replace(pending.url);
+                        }, 250);
+                    } else {
+                        postLoginRedirectInFlight = false;
+                    }
+                });
+            } catch (e) {
+                postLoginRedirectInFlight = false;
             }
         }
     }
@@ -441,9 +517,11 @@
                             sessionStorage.setItem('kns_last_autologin_time', String(now));
 
                             const currentHref = window.location.href;
-                            const lowerHref = currentHref.toLowerCase();
-                            if (!lowerHref.includes('default.aspx') && !lowerHref.includes('login') && !lowerHref.endsWith('/portal/')) {
-                                sessionStorage.setItem('kns_intended_destination', currentHref);
+                            const targetUrl = isRedirectablePortalUrl(currentHref)
+                                ? currentHref
+                                : extractReturnUrl(window.location.search);
+                            if (targetUrl) {
+                                sessionStorage.setItem('kns_intended_destination', targetUrl);
                             }
 
                             showToast('⚡ Automatischer Login läuft...', 'info', 1500);
@@ -879,36 +957,167 @@
     }
 
     // --- 10. FEATURE: Immer DPD als Versanddienstleister vorauswählen ---
+    let dpdPostBackTimer = null;
+
     function setupAlwaysDpd() {
         if (!config.alwaysDpd) return;
 
-        const methodContainer = document.querySelector('#ContentPlaceHolder1_divMethoden');
-        if (methodContainer) {
-            const methodItems = methodContainer.querySelectorAll('div.methodesitem');
-            methodItems.forEach((item) => {
-                const text = (item.innerText || '').toUpperCase();
-                if (text.includes('DPD') && !item.classList.contains('methodesitem_sel')) {
-                    const activeMethod = methodContainer.querySelector('div.methodesitem_sel');
-                    const activeText = activeMethod ? (activeMethod.innerText || '').toUpperCase() : '';
-                    if (!activeText.includes('DPD')) {
-                        item.click();
-                        showToast('DPD als Versandmethode vorausgewählt', 'info', 1800);
-                    }
+        const isInsideModal = (el) => Boolean(el && el.closest && el.closest('#kns-powertools-modal'));
+        const getItemText = (el) => ((el && (el.innerText || el.textContent)) || '').toUpperCase();
+        const hasPostBackHandler = (el) => {
+            if (!el || !el.getAttribute) return false;
+            const onClick = el.getAttribute('onclick') || '';
+            const onChange = el.getAttribute('onchange') || '';
+            const href = el.getAttribute('href') || '';
+            const matches = (s) => s.includes('__doPostBack') || s.includes('WebForm_DoPostBackWithOptions');
+            return matches(onClick) || matches(onChange) || matches(href);
+        };
+
+        let selectedCount = 0;
+        let pendingPostBack = false;
+
+        // 1) Alle Versandmethoden-Kacheln (div.methodesitem) paketweise gruppieren
+        //    (funktioniert sowohl bei Einzelpaketen als auch bei Multi-Paket-Tabellen wie /portal/ebayimport)
+        const allMethodItems = Array.from(document.querySelectorAll('div.methodesitem'))
+            .filter((item) => !isInsideModal(item));
+
+        const methodGroups = new Map();
+        allMethodItems.forEach((item) => {
+            const radio = item.querySelector('input[type="radio"]');
+            const groupKey = (radio && radio.name)
+                ? `radio:${radio.name}`
+                : (item.parentElement || item.closest('td, tr, [id*="divMethoden"]') || document.body);
+            if (!methodGroups.has(groupKey)) methodGroups.set(groupKey, []);
+            methodGroups.get(groupKey).push(item);
+        });
+
+        const isMethodItemSelected = (item) => {
+            if (item.classList.contains('methodesitem_sel')) return true;
+            const radio = item.querySelector('input[type="radio"]');
+            return Boolean(radio && radio.checked);
+        };
+
+        for (const items of methodGroups.values()) {
+            const groupHasDpdSelected = items.some((item) =>
+                isMethodItemSelected(item) && getItemText(item).includes('DPD')
+            );
+            if (groupHasDpdSelected) continue;
+
+            const dpdItem = items.find((item) => {
+                if (!getItemText(item).includes('DPD')) return false;
+                if (item.classList.contains('disabled')) return false;
+                const radio = item.querySelector('input[type="radio"]');
+                return !(radio && radio.disabled);
+            });
+            if (!dpdItem) continue;
+
+            const tries = Number(dpdItem.dataset.knsDpdTries || '0');
+            if (tries >= 2) continue;
+            dpdItem.dataset.knsDpdTries = String(tries + 1);
+
+            const radio = dpdItem.querySelector('input[type="radio"]');
+            const tileHasPostBack = hasPostBackHandler(dpdItem);
+            const radioHasPostBack = hasPostBackHandler(radio);
+            const triggersPostBack = tileHasPostBack || radioHasPostBack;
+            if (radioHasPostBack && radio && !radio.disabled) {
+                radio.click();
+            } else {
+                dpdItem.click();
+                if (!triggersPostBack && radio && !radio.checked && !radio.disabled && !dpdItem.classList.contains('methodesitem_sel')) {
+                    radio.click();
+                }
+            }
+            selectedCount += 1;
+
+            if (triggersPostBack) {
+                pendingPostBack = true;
+                break;
+            }
+        }
+
+        // 2) Fallback: Radio-Gruppen außerhalb von div.methodesitem (pro Radio-Name / Paket)
+        if (!pendingPostBack) {
+            const radioGroups = new Map();
+            document.querySelectorAll('input[type="radio"]').forEach((radio) => {
+                if (isInsideModal(radio)) return;
+                if (radio.closest && radio.closest('div.methodesitem')) return;
+                const key = radio.name || `__unnamed_${radio.id || radioGroups.size}`;
+                if (!radioGroups.has(key)) radioGroups.set(key, []);
+                radioGroups.get(key).push(radio);
+            });
+
+            const getRadioOptionText = (radio) => {
+                const parts = [radio.value || '', radio.id || ''];
+                if (radio.id) {
+                    const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                        ? CSS.escape(radio.id)
+                        : radio.id.replace(/([^\w-])/g, '\\$1');
+                    const label = document.querySelector(`label[for="${escapedId}"]`);
+                    if (label) parts.push(label.innerText || label.textContent || '');
+                }
+                const parentLabel = radio.closest && radio.closest('label');
+                if (parentLabel) parts.push(parentLabel.innerText || parentLabel.textContent || '');
+                const row = radio.closest && radio.closest('tr, li, div');
+                if (row && row.querySelectorAll('input[type="radio"]').length === 1) {
+                    parts.push(row.innerText || row.textContent || '');
+                }
+                return parts.join(' ').toUpperCase();
+            };
+
+            for (const radios of radioGroups.values()) {
+                const hasDpdChecked = radios.some((r) => r.checked && getRadioOptionText(r).includes('DPD'));
+                if (hasDpdChecked) continue;
+
+                const dpdRadio = radios.find((r) => !r.disabled && getRadioOptionText(r).includes('DPD'));
+                if (!dpdRadio) continue;
+
+                const tries = Number(dpdRadio.dataset.knsDpdTries || '0');
+                if (tries >= 2) continue;
+                dpdRadio.dataset.knsDpdTries = String(tries + 1);
+
+                const triggersPostBack = hasPostBackHandler(dpdRadio);
+                dpdRadio.click();
+                if (!triggersPostBack && !dpdRadio.checked) {
+                    dpdRadio.checked = true;
+                    dpdRadio.dispatchEvent(new Event('change', { bubbles: true }));
+                    dpdRadio.dispatchEvent(new Event('click', { bubbles: true }));
+                }
+                selectedCount += 1;
+
+                if (triggersPostBack) {
+                    pendingPostBack = true;
+                    break;
+                }
+            }
+        }
+
+        // 3) Legacy-Checkbox-Fallback (ohne eigenes Einstellungs-Modal und nicht während laufendem PostBack)
+        if (!pendingPostBack) {
+            document.querySelectorAll('input[type="checkbox"][id*="dpd" i]').forEach((cb) => {
+                if (isInsideModal(cb)) return;
+                if (cb.closest && cb.closest('div.methodesitem')) return;
+                if (!cb.checked && !cb.disabled) {
+                    cb.checked = true;
+                    cb.dispatchEvent(new Event('change', { bubbles: true }));
+                    cb.dispatchEvent(new Event('click', { bubbles: true }));
+                    selectedCount += 1;
                 }
             });
         }
 
-        const dpdRadios = document.querySelectorAll(`
-            input[type="radio"][value*="dpd" i],
-            input[type="checkbox"][id*="dpd" i]
-        `);
-        dpdRadios.forEach((radio) => {
-            if (!radio.checked && !radio.disabled) {
-                radio.checked = true;
-                radio.dispatchEvent(new Event('change', { bubbles: true }));
-                radio.dispatchEvent(new Event('click', { bubbles: true }));
-            }
-        });
+        if (selectedCount > 0) {
+            const msg = selectedCount > 1
+                ? `DPD für ${selectedCount} Pakete als Versandmethode vorausgewählt`
+                : 'DPD als Versandmethode vorausgewählt';
+            showToast(msg, 'info', 1800);
+        }
+
+        clearTimeout(dpdPostBackTimer);
+        if (pendingPostBack) {
+            dpdPostBackTimer = setTimeout(setupAlwaysDpd, 600);
+        } else {
+            dpdPostBackTimer = null;
+        }
     }
 
     // --- 10.5 FEATURE: Paketschein-Zuschnitt & Druck-Engine (pdf-lib) ---
