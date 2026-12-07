@@ -22,9 +22,10 @@ Versand-Portalen.
    Privatkunden keine cm-Felder – dort wählt SendPilot stattdessen die kleinste passende Paketklasse
    (längste + kürzeste Seite; DPD XL über das Gurtmaß). Füllt nie belegte Felder, ignoriert E-Mail/Adresse/IBAN,
    meldet das Ergebnis per Badge.
-6. **eBay-Übergabe**: Auf der eBay-Verkaufsdetailseite blendet SendPilot eine Leiste ein, die Käuferadresse,
-   Artikelnummer und Bestellnummer erfasst. Der Verkauf wird gespeichert, im Popup übernommen (Maße als Entwurf +
-   Adresse in die Zwischenablage) oder als Hermes-CSV-Zeile kopiert.
+6. **eBay-Übergabe**: Auf der eBay-Verkaufsdetailseite liest SendPilot Käuferadresse, Artikelnummer und
+   Bestellnummer erst nach Klick auf das Toolbar-Icon aus. Der Verkauf wird lokal im Popup angezeigt und kann
+   dort übernommen (Maße als Entwurf + Adresse in die Zwischenablage) oder als Hermes-CSV-Zeile kopiert werden.
+   Auf Angebotsseiten erscheint nichts.
 7. **eBay-API (Sell Fulfillment)**: Mit eigenem eBay-Entwickler-Keyset holt SendPilot offene Verkäufe direkt
    per API – ohne Adresskopieren. Einrichtung in *Einstellungen → eBay-API*.
 
@@ -65,7 +66,7 @@ Ein neues Login ist nur nötig, wenn der Refresh-Token abläuft oder das eBay-Pa
 - Nur **eigene** Verkäufe (der autorisierte Account), kein Käufer-Konto.
 - Client-Secret und Refresh-Token liegen ausschließlich in `chrome.storage.local` (nicht `sync`), das Secret
   wird nie geloggt und nie in einer URL übergeben.
-- Ohne eingerichtete API funktioniert die Extension vollständig weiter – die eBay-Seiten-Leiste bleibt der Fallback.
+- Ohne eingerichtete API funktioniert die Extension vollständig weiter – die manuelle Übernahme im Toolbar-Popup bleibt der Fallback.
 
 ### eBay-Import in Klick-n-Schick und Hermes
 
@@ -109,6 +110,7 @@ Shortcut fürs Popup: `Alt+Shift+P` (änderbar unter `chrome://extensions/shortc
 
 ```bash
 node tests/lib.test.js      # Logik-Tests
+node tests/ebay-dom.test.js # eBay-Seitenerfassung
 python3 tools/make-icons.py # Icons neu erzeugen
 python3 tools/build.py      # ZIP für den Store
 ```

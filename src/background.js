@@ -3,7 +3,7 @@
  * Aufgaben:
  *  - Öffnet Paketda mit vorausgefüllten Maß-Parametern (Standard-Klick aufs Icon,
  *    wenn Option "Direkt zu Paketda" aktiv ist)
- *  - Hält den Verlauf der letzten Pakete (Sync-Ziel für content_scripts)
+ *  - Hält Paket- und eBay-Verkaufsverlauf (Verkäufe werden nur im Toolbar-Popup erfasst)
  *  - Rechnet Volumengewicht / Gurtmaß (gleiche Regeln wie popup/lib.js)
  */
 

@@ -273,6 +273,30 @@ async function loadState() {
     if (draft?.pkg) writeForm(draft.pkg);
     renderHistory(Array.isArray(localData[HISTORY_KEY]) ? localData[HISTORY_KEY] : []);
     renderEbayOrders(Array.isArray(localData[EBAY_KEY]) ? localData[EBAY_KEY] : []);
+    await readActiveEbayOrder();
+}
+
+async function readActiveEbayOrder() {
+    const hint = $('#ebay-hint');
+    if (!hint) return;
+
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/^https:\/\/www\.ebay\.de\/mesh\/seller\//i.test(tab.url || '')) return;
+        const order = await chrome.tabs.sendMessage(tab.id, { type: 'SENDPILOT_EBAY_READ_ACTIVE' });
+        if (!order) {
+            hint.textContent = 'Auf dieser eBay-Seite wurde kein Verkauf mit Lieferadresse erkannt.';
+            return;
+        }
+
+        await chrome.runtime.sendMessage({ type: 'SENDPILOT_EBAY_ORDER', order });
+        renderEbayOrders([order, ...((await chrome.storage.local.get(EBAY_KEY))[EBAY_KEY] || [])
+            .filter((saved) => (saved.orderId || [saved.buyer, saved.zip].join('|'))
+                !== (order.orderId || [order.buyer, order.zip].join('|')))]);
+        hint.textContent = 'Verkauf erkannt – unten übernehmen oder Hermes-CSV kopieren.';
+    } catch (error) {
+        hint.textContent = 'Verkauf nicht erkannt. Öffne bitte die Verkaufsdetailseite und versuche es erneut.';
+    }
 }
 
 // --- Init (nur im Popup) ----------------------------------------------------
