@@ -232,7 +232,8 @@ check('EBAY-URL: redirect_uri ist der RuName (nicht die URL)', () => {
     assert.ok(url.startsWith('https://auth.ebay.com/oauth2/authorize?'), url);
     assert.ok(url.includes('redirect_uri=App-SendPilot-PRD-abc'));
     assert.ok(!url.includes('redirect_uri=https%3A%2F%2F'));
-    assert.ok(url.includes('scope=https%3A%2F%2Fapi.ebay.com%2Foauth%2Fapi_scope%2Fsell.fulfillment.readonly'));
+    assert.ok(url.includes('scope=https%3A%2F%2Fapi.ebay.com%2Foauth%2Fapi_scope%2Fsell.fulfillment'));
+    assert.ok(!url.includes('sell.fulfillment.readonly'));
 });
 
 check('EBAY-URL: Sandbox nutzt auth.sandbox.ebay.com', () => {

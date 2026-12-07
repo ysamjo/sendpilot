@@ -306,7 +306,12 @@ async function renderEbayStatus() {
         const env = status.env === 'sandbox' ? 'Sandbox' : 'Produktion';
         const auth = status.connected ? 'verbunden' : 'nicht verbunden';
         const token = status.accessTokenValid ? 'Token gültig' : 'Token abgelaufen';
-        el.textContent = `${status.clientId} · ${env} · ${auth} · ${token}`;
+        const rights = status.connected && status.needsReauth ? ' · nur Lese-Rechte' : '';
+        el.textContent = `${status.clientId} · ${env} · ${auth} · ${token}${rights}`;
+    }
+    const banner = $('#ebay-reauth');
+    if (banner) {
+        banner.hidden = !(status.connected && status.needsReauth);
     }
 }
 
@@ -319,6 +324,10 @@ async function bindEbay() {
         } catch (e) {
             ebayMsg('Kopieren fehlgeschlagen – bitte manuell übernehmen.', 'err');
         }
+    });
+
+    $('#ebay-reauth-connect')?.addEventListener('click', () => {
+        $('#ebay-connect').click();
     });
 
     $('#ebay-save').addEventListener('click', async () => {

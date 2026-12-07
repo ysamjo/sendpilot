@@ -1,0 +1,721 @@
+/* Selbsttests für Multi-Carrier-Erkennung und eBay-Sammel-Reporting in
+ * src/klick-n-schick.js – Aufruf: node --test tests/*.test.js */
+'use strict';
+
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+let passed = 0;
+
+console.log('SendPilot klick-n-schick.js (eBay-Reporting)');
+
+// ---------------------------------------------------------------------------
+// Echten Implementierungsblock aus src/klick-n-schick.js extrahieren
+// ---------------------------------------------------------------------------
+const knsSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'klick-n-schick.js'), 'utf8');
+const startMarker = '// --- 12.5 FEATURE: eBay-Reporting (Multi-Carrier-Erkennung & Sammel-Dialog) ---';
+const endMarker = '// --- 13. FEATURE: Vom Warenkorb automatisch zur Kasse weiterleiten ---';
+const startIdx = knsSource.indexOf(startMarker);
+const endIdx = knsSource.indexOf(endMarker, startIdx);
+assert.ok(startIdx !== -1 && endIdx !== -1, 'eBay-Reporting-Block in src/klick-n-schick.js nicht gefunden');
+const reportingBlock = knsSource.slice(startIdx, endIdx);
+
+// ---------------------------------------------------------------------------
+// Minimales DOM für die Tests (kein externes Paket)
+// ---------------------------------------------------------------------------
+class FakeClassList {
+    constructor(initial = []) {
+        this._set = new Set(initial);
+    }
+    contains(cls) { return this._set.has(cls); }
+    add(cls) { this._set.add(cls); }
+    remove(cls) { this._set.delete(cls); }
+    toggle(cls, force) {
+        const shouldHave = force === undefined ? !this._set.has(cls) : Boolean(force);
+        if (shouldHave) this._set.add(cls);
+        else this._set.delete(cls);
+        return shouldHave;
+    }
+    toArray() { return Array.from(this._set); }
+}
+
+function parseCompound(part) {
+    let rest = part.trim();
+    const compound = { tag: null, id: null, classes: [], attrs: [] };
+    const tagMatch = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
+    if (tagMatch) {
+        compound.tag = tagMatch[1].toUpperCase();
+        rest = rest.slice(tagMatch[0].length);
+    }
+    while (rest.length) {
+        if (rest[0] === '#') {
+            const m = rest.match(/^#([\w-]+)/);
+            if (!m) break;
+            compound.id = m[1];
+            rest = rest.slice(m[0].length);
+        } else if (rest[0] === '.') {
+            const m = rest.match(/^\.([\w-]+)/);
+            if (!m) break;
+            compound.classes.push(m[1]);
+            rest = rest.slice(m[0].length);
+        } else if (rest[0] === '[') {
+            const m = rest.match(/^\[([\w-]+)(?:=["']?([^\]"']*)["']?)?\]/);
+            if (!m) break;
+            compound.attrs.push({ name: m[1], value: m[2] });
+            rest = rest.slice(m[0].length);
+        } else {
+            break;
+        }
+    }
+    return compound;
+}
+
+function matchesCompound(el, compound) {
+    if (compound.tag && el.tagName !== compound.tag) return false;
+    if (compound.id && el.id !== compound.id) return false;
+    for (const cls of compound.classes) {
+        if (!el.classList.contains(cls)) return false;
+    }
+    for (const attr of compound.attrs) {
+        const actual = el.getAttribute(attr.name);
+        if (actual == null) return false;
+        if (attr.value !== undefined && String(actual) !== String(attr.value)) return false;
+    }
+    return true;
+}
+
+function matchesSelector(el, selector) {
+    return String(selector).split(',').some((part) => {
+        const trimmed = part.trim();
+        if (!trimmed) return false;
+        return matchesCompound(el, parseCompound(trimmed));
+    });
+}
+
+class FakeElement {
+    constructor(tag) {
+        this.tagName = String(tag).toUpperCase();
+        this.id = '';
+        this.classList = new FakeClassList();
+        this.attrs = {};
+        this.dataset = {};
+        this.style = {};
+        this.children = [];
+        this.parentElement = null;
+        this._text = '';
+        this.type = '';
+        this.name = '';
+        this.value = '';
+        this.checked = false;
+        this.selected = false;
+        this.disabled = false;
+        this.title = '';
+        this._listeners = {};
+        this._removed = false;
+    }
+
+    get className() {
+        return this.classList.toArray().join(' ');
+    }
+    set className(value) {
+        this.classList = new FakeClassList(String(value).split(/\s+/).filter(Boolean));
+    }
+
+    get textContent() {
+        if (!this.children.length) return this._text;
+        return this._text + this.children.map((child) => child.textContent).join('');
+    }
+    set textContent(value) {
+        this._text = String(value);
+        for (const child of this.children) child.parentElement = null;
+        this.children = [];
+    }
+
+    setAttribute(name, value) {
+        if (name === 'class') {
+            this.className = String(value);
+            return;
+        }
+        this.attrs[name] = String(value);
+    }
+
+    getAttribute(name) {
+        if (name === 'class') return this.className;
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    }
+
+    appendChild(child) {
+        if (child.parentElement) {
+            child.parentElement.children = child.parentElement.children.filter((c) => c !== child);
+        }
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+    }
+
+    insertBefore(newNode, reference) {
+        const index = this.children.indexOf(reference);
+        if (index === -1) return this.appendChild(newNode);
+        if (newNode.parentElement) {
+            newNode.parentElement.children = newNode.parentElement.children.filter((c) => c !== newNode);
+        }
+        newNode.parentElement = this;
+        this.children.splice(index, 0, newNode);
+        return newNode;
+    }
+
+    remove() {
+        if (this.parentElement) {
+            this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+            this.parentElement = null;
+        }
+        this._removed = true;
+    }
+
+    matches(selector) {
+        return matchesSelector(this, selector);
+    }
+
+    closest(selector) {
+        let current = this;
+        while (current) {
+            if (current.matches && current.matches(selector)) return current;
+            current = current.parentElement;
+        }
+        return null;
+    }
+
+    querySelectorAll(selector) {
+        const result = [];
+        const walk = (node) => {
+            for (const child of node.children) {
+                if (matchesSelector(child, selector)) result.push(child);
+                walk(child);
+            }
+        };
+        walk(this);
+        return result;
+    }
+
+    querySelector(selector) {
+        return this.querySelectorAll(selector)[0] || null;
+    }
+
+    addEventListener(type, handler) {
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(handler);
+    }
+
+    dispatchEvent(event) {
+        const evt = event || {};
+        evt.type = evt.type || 'event';
+        evt.target = evt.target || this;
+        if (!evt.preventDefault) evt.preventDefault = () => {};
+        if (!evt.stopPropagation) evt.stopPropagation = () => {};
+        const handlers = this._listeners[evt.type] || [];
+        for (const handler of handlers) handler(evt);
+        return true;
+    }
+
+    click() {
+        this.dispatchEvent({ type: 'click' });
+    }
+}
+
+class FakeDocument {
+    constructor() {
+        this.body = new FakeElement('body');
+        this.head = new FakeElement('head');
+    }
+
+    createElement(tag) {
+        return new FakeElement(tag);
+    }
+
+    _roots() {
+        return [this.body, this.head];
+    }
+
+    querySelectorAll(selector) {
+        const result = [];
+        for (const root of this._roots()) {
+            if (matchesSelector(root, selector)) result.push(root);
+            result.push(...root.querySelectorAll(selector));
+        }
+        return result;
+    }
+
+    querySelector(selector) {
+        return this.querySelectorAll(selector)[0] || null;
+    }
+
+    getElementById(id) {
+        for (const root of this._roots()) {
+            if (root.id === id) return root;
+            const found = root.querySelector(`#${id}`);
+            if (found) return found;
+        }
+        return null;
+    }
+}
+
+function appendParcelRow(doc, { tracking, date = '07.12.2026 08:26', sender = 'Herr Andreas Stegmann', recipient, weight = '2,00', dataid }) {
+    const table = doc.createElement('table');
+    const tbody = doc.createElement('tbody');
+    const tr = doc.createElement('tr');
+
+    const values = [tracking, date, sender, recipient, weight];
+    const tds = values.map((value) => {
+        const td = doc.createElement('td');
+        td.className = 'tdoverflow';
+        const span = doc.createElement('span');
+        span.setAttribute('title', value);
+        span.textContent = value;
+        td.appendChild(span);
+        tr.appendChild(td);
+        return td;
+    });
+
+    const actionCell = doc.createElement('td');
+    const link = doc.createElement('a');
+    link.setAttribute('class', 'openpdf');
+    link.setAttribute('dataid', String(dataid));
+    link.setAttribute('href', '#');
+    link.textContent = 'PDF';
+    actionCell.appendChild(link);
+    tr.appendChild(actionCell);
+
+    tbody.appendChild(tr);
+    table.appendChild(tbody);
+    doc.body.appendChild(table);
+
+    return { table, tbody, tr, tds, actionCell, link };
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------
+// Harness: Implementierung im VM-Kontext ausführen
+// ---------------------------------------------------------------------------
+function createHarness(options = {}) {
+    const {
+        rows = [],
+        reported = [],
+        orders = [],
+        fetchError = null,
+        createResponses = {}
+    } = options;
+
+    const doc = new FakeDocument();
+    rows.forEach((row) => appendParcelRow(doc, row));
+
+    const messages = [];
+    const toasts = [];
+    const createCalls = [];
+    let createCounter = 0;
+    let activeCreates = 0;
+    let maxActiveCreates = 0;
+
+    const extension = {
+        runtime: {
+            lastError: null,
+            sendMessage(message, callback) {
+                messages.push(message);
+                const respond = (response) => {
+                    if (typeof callback === 'function') callback(response);
+                };
+                if (message.type === 'SENDPILOT_EBAY_GET_REPORTED') {
+                    setTimeout(() => respond({ ok: true, reported, scopeInfo: { hasWriteScope: true } }), 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS') {
+                    if (fetchError) {
+                        setTimeout(() => respond(fetchError), 0);
+                        return;
+                    }
+                    setTimeout(() => respond({
+                        ok: true,
+                        orders,
+                        reported,
+                        scopeInfo: { hasWriteScope: true, scope: 'sell.fulfillment', needsReauth: false }
+                    }), 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_EBAY_CREATE_FULFILLMENT') {
+                    createCalls.push(message);
+                    activeCreates += 1;
+                    maxActiveCreates = Math.max(maxActiveCreates, activeCreates);
+                    const override = createResponses[message.trackingNumber];
+                    setTimeout(() => {
+                        activeCreates -= 1;
+                        if (override) {
+                            respond(override);
+                            return;
+                        }
+                        createCounter += 1;
+                        respond({
+                            ok: true,
+                            orderId: message.orderId,
+                            trackingNumber: message.trackingNumber,
+                            carrier: message.shippingCarrierCode,
+                            fulfillmentId: `F${createCounter}`,
+                            reportedAt: '2026-12-07T10:00:00.000Z'
+                        });
+                    }, 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_OPEN_OPTIONS') {
+                    setTimeout(() => respond({ ok: true }), 0);
+                    return;
+                }
+                setTimeout(() => respond({ ok: false, error: `Unbekannter Nachrichtentyp: ${message.type}` }), 0);
+            }
+        }
+    };
+
+    const sandbox = {
+        document: doc,
+        extension,
+        isIframe: false,
+        currentPath: '/portal/meinklicknschick/meinepaketscheine',
+        showToast: (msg, type, duration) => toasts.push({ msg, type, duration }),
+        console
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(
+        `${reportingBlock}\n` +
+        'this.detectCarrierFromTracking = detectCarrierFromTracking;\n' +
+        'this.getTrackingUrl = getTrackingUrl;\n' +
+        'this.normalizeRecipientName = normalizeRecipientName;\n' +
+        'this.matchParcelToOrders = matchParcelToOrders;\n' +
+        'this.setupEbayReporting = setupEbayReporting;\n' +
+        'this.openEbayBatchModal = openEbayBatchModal;\n' +
+        'this.confirmEbayReporting = confirmEbayReporting;\n' +
+        'this.collectEbayParcels = collectEbayParcels;\n',
+        sandbox
+    );
+
+    return {
+        doc,
+        sandbox,
+        messages,
+        toasts,
+        createCalls,
+        get maxActiveCreates() { return maxActiveCreates; },
+        setup: () => sandbox.setupEbayReporting(),
+        rowFor: (tracking) => doc.querySelectorAll('a.openpdf[dataid]')
+            .find((link) => {
+                const row = link.closest('tr');
+                return row && row.children[0].querySelector('span[title]').getAttribute('title') === tracking;
+            }),
+        cellFor: (tracking) => {
+            const link = doc.querySelectorAll('a.openpdf[dataid]')
+                .find((candidate) => {
+                    const row = candidate.closest('tr');
+                    return row && row.children[0].querySelector('span[title]').getAttribute('title') === tracking;
+                });
+            if (!link) return null;
+            const row = link.closest('tr');
+            return row ? row.querySelector('td') : null;
+        }
+    };
+}
+
+function findModalRow(doc, tracking) {
+    return doc.querySelectorAll('.sp-ebay-modal-row')
+        .find((row) => row.dataset.tracking === tracking) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+const tests = [];
+function check(name, fn) { tests.push({ name, fn }); }
+
+// --- Multi-Carrier-Erkennung -------------------------------------------------
+check('detectCarrierFromTracking erkennt DPD, DHL, Hermes, GLS, UPS und Unbekannt', () => {
+    const h = createHarness();
+
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('01906066268541'), 'DPD');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('00340000000000000000'), 'DHL');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('123456789012'), 'DHL');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('H1234567890123456789'), 'Hermes');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('1234567890123456'), 'Hermes');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('12345678901'), 'GLS');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('1Z12345E0205271688'), 'UPS');
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking('SKIP-123'), null);
+    assert.strictEqual(h.sandbox.detectCarrierFromTracking(''), null);
+});
+
+check('getTrackingUrl erzeugt die passenden Carrier-URLs', () => {
+    const h = createHarness();
+
+    assert.ok(h.sandbox.getTrackingUrl('DPD', '01906066268541').includes('tracking.dpd.de'));
+    assert.ok(h.sandbox.getTrackingUrl('DHL', '123456789012').includes('dhl.de'));
+    assert.ok(h.sandbox.getTrackingUrl('Hermes', '1234567890123456').includes('myhermes.de'));
+    assert.ok(h.sandbox.getTrackingUrl('GLS', '12345678901').includes('gls-pakete.de'));
+    assert.ok(h.sandbox.getTrackingUrl('UPS', '1Z12345E0205271688').includes('ups.com'));
+    assert.ok(h.sandbox.getTrackingUrl('DPD', '01906066268541').includes('01906066268541'));
+});
+
+// --- Namens-Normalisierung & Matching ---------------------------------------
+check('normalizeRecipientName entfernt Anreden, Leerzeichen und normalisiert Umlaute', () => {
+    const h = createHarness();
+
+    assert.strictEqual(h.sandbox.normalizeRecipientName('  Herr Andreas Stegmann '), 'andreas stegmann');
+    assert.strictEqual(h.sandbox.normalizeRecipientName('Frau Dr. Celina Knäbler'), 'celina knaebler');
+    assert.strictEqual(h.sandbox.normalizeRecipientName('Firma Müller & Söhne GmbH'), 'mueller soehne gmbh');
+    assert.strictEqual(h.sandbox.normalizeRecipientName('Straße   Groß'), 'strasse gross');
+});
+
+check('matchParcelToOrders: exakt, führende Leerzeichen, Anrede und Umlaute', () => {
+    const h = createHarness();
+    const orders = [
+        { orderId: 'A', buyer: 'Celina Knäbler' },
+        { orderId: 'B', buyer: 'Andreas Stegmann' },
+        { orderId: 'C', buyer: 'Celina Knaebler' }
+    ];
+
+    const leadingSpace = h.sandbox.matchParcelToOrders({ recipient: ' Celina Knäbler' }, [orders[0]]);
+    assert.strictEqual(leadingSpace.confidence, 'exact');
+    assert.strictEqual(leadingSpace.order.orderId, 'A');
+
+    const salutation = h.sandbox.matchParcelToOrders({ recipient: 'Herr Andreas Stegmann' }, [orders[1]]);
+    assert.strictEqual(salutation.confidence, 'exact');
+    assert.strictEqual(salutation.order.orderId, 'B');
+
+    const umlaut = h.sandbox.matchParcelToOrders({ recipient: 'Celina Knäbler' }, [orders[2]]);
+    assert.strictEqual(umlaut.confidence, 'exact');
+    assert.strictEqual(umlaut.order.orderId, 'C');
+});
+
+check('matchParcelToOrders: mehrdeutig, Fuzzy (Initiale & vertauscht) und kein Treffer', () => {
+    const h = createHarness();
+
+    const ambiguous = h.sandbox.matchParcelToOrders(
+        { recipient: 'Celina Knäbler' },
+        [{ orderId: 'A', buyer: 'Celina Knäbler' }, { orderId: 'B', buyer: 'Celina Knäbler' }]
+    );
+    assert.strictEqual(ambiguous.confidence, 'ambiguous');
+    assert.strictEqual(ambiguous.candidates.length, 2);
+
+    const initial = h.sandbox.matchParcelToOrders(
+        { recipient: 'M Tubbesing' },
+        [{ orderId: 'C', buyer: 'Michael Tubbesing' }]
+    );
+    assert.strictEqual(initial.confidence, 'fuzzy');
+    assert.strictEqual(initial.order.orderId, 'C');
+
+    const swapped = h.sandbox.matchParcelToOrders(
+        { recipient: 'Tubbesing Michael' },
+        [{ orderId: 'D', buyer: 'Michael Tubbesing' }]
+    );
+    assert.strictEqual(swapped.confidence, 'fuzzy');
+    assert.strictEqual(swapped.order.orderId, 'D');
+
+    const none = h.sandbox.matchParcelToOrders(
+        { recipient: 'Niemand Anders' },
+        [{ orderId: 'E', buyer: 'Michael Tubbesing' }]
+    );
+    assert.strictEqual(none.confidence, 'none');
+    assert.strictEqual(none.order, null);
+});
+
+// --- DOM-Integration auf meinepaketscheine ----------------------------------
+check('Batch-Button erscheint und bereits gemeldete Zeile zeigt ✓ eBay', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '135931' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '135932' }
+        ],
+        reported: [
+            { orderId: '10-12345', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const bar = h.doc.getElementById('sp-ebay-batch-bar');
+    assert.ok(bar, 'Sammel-Leiste muss existieren');
+    const batchButton = h.doc.getElementById('sp-ebay-batch-open');
+    assert.ok(batchButton, 'Sammel-Button muss existieren');
+    assert.ok(batchButton.textContent.includes('Offene an eBay melden'));
+
+    const reportedCell = h.cellFor('01906066268541');
+    const badge = reportedCell.querySelector('.sp-ebay-reported-badge');
+    assert.ok(badge, 'Bereits gemeldete Zeile braucht ein Badge');
+    assert.strictEqual(badge.textContent, '✓ eBay');
+    assert.ok(badge.title.includes('10-12345'));
+
+    const openCell = h.cellFor('1234567890123456');
+    assert.ok(openCell.querySelector('.sp-ebay-row-btn'), 'Offene Zeile braucht eBay-Button');
+    assert.strictEqual(openCell.querySelector('.sp-ebay-reported-badge'), null);
+});
+
+check('Modal hakt nur eindeutige Treffer vorab an, Fuzzy/Offen bleiben offen', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'M Tubbesing', dataid: '2' },
+            { tracking: '12345678901', recipient: 'Niemand Anders', dataid: '3' }
+        ],
+        orders: [
+            { orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Set', quantity: 1, street: 'Hauptstr. 1', zip: '12345', city: 'Berlin', country: 'DE' },
+            { orderId: 'B', buyer: 'Michael Tubbesing', item: 'LEGO Figur', quantity: 2, street: 'Nebenweg 2', zip: '54321', city: 'Hamburg', country: 'DE' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    h.doc.getElementById('sp-ebay-batch-open').click();
+    await wait(20);
+
+    const modal = h.doc.getElementById('sp-ebay-batch-modal');
+    assert.ok(modal, 'Modal muss existieren');
+
+    const exactRow = findModalRow(h.doc, '01906066268541');
+    const fuzzyRow = findModalRow(h.doc, '1234567890123456');
+    const noneRow = findModalRow(h.doc, '12345678901');
+    assert.ok(exactRow && fuzzyRow && noneRow);
+
+    assert.strictEqual(exactRow.querySelector('.sp-ebay-row-check').checked, true, 'Exakter Treffer wird angehakt');
+    assert.strictEqual(fuzzyRow.querySelector('.sp-ebay-row-check').checked, false, 'Fuzzy bleibt abgehakt');
+    assert.strictEqual(noneRow.querySelector('.sp-ebay-row-check').checked, false, 'Kein Treffer bleibt abgehakt');
+
+    assert.strictEqual(exactRow.querySelector('.sp-ebay-row-status').textContent, '✓ Eindeutig');
+    assert.strictEqual(fuzzyRow.querySelector('.sp-ebay-row-status').textContent, '⚠ Prüfen');
+    assert.strictEqual(noneRow.querySelector('.sp-ebay-row-status').textContent, '– Offen');
+
+    assert.strictEqual(exactRow.querySelector('.sp-ebay-order-select').value, 'A');
+    assert.strictEqual(fuzzyRow.querySelector('.sp-ebay-order-select').value, 'B');
+    assert.strictEqual(noneRow.querySelector('.sp-ebay-order-select').value, '');
+
+    const preview = exactRow.querySelector('.sp-ebay-order-preview');
+    assert.ok(preview.textContent.includes('LEGO Set'));
+    assert.ok(preview.textContent.includes('Hauptstr. 1'));
+});
+
+check('Bei fehlender eBay-Konfiguration erscheinen Meldung und Einstellungen-Button', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        fetchError: { ok: false, error: 'eBay-API ist nicht eingerichtet', notConfigured: true }
+    });
+
+    h.setup();
+    await wait(20);
+    h.doc.getElementById('sp-ebay-batch-open').click();
+    await wait(20);
+
+    const modal = h.doc.getElementById('sp-ebay-batch-modal');
+    assert.ok(modal.textContent.includes('nicht eingerichtet'));
+    const optionsButton = modal.querySelector('.sp-ebay-open-options');
+    assert.ok(optionsButton, 'Einstellungen-Button muss erscheinen');
+    assert.ok(optionsButton.textContent.includes('SendPilot-Einstellungen öffnen'));
+    assert.strictEqual(modal.querySelector('.sp-ebay-batch-confirm').disabled, true);
+});
+
+check('Bestätigen meldet sequentiell, aktualisiert Badges und zeigt Zusammenfassung', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        orders: [
+            { orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Set', quantity: 1, street: 'Hauptstr. 1', zip: '12345', city: 'Berlin', country: 'DE' },
+            { orderId: 'B', buyer: 'Andreas Stegmann', item: 'LEGO Figur', quantity: 2, street: 'Nebenweg 2', zip: '54321', city: 'Hamburg', country: 'DE' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.doc.getElementById('sp-ebay-batch-open').click();
+    await wait(20);
+
+    const modal = h.doc.getElementById('sp-ebay-batch-modal');
+    const confirm = modal.querySelector('.sp-ebay-batch-confirm');
+    assert.strictEqual(confirm.disabled, false, 'Beide exakten Treffer sind vorausgewählt');
+    assert.ok(confirm.textContent.includes('(2)'));
+
+    confirm.click();
+    await wait(80);
+
+    assert.strictEqual(h.createCalls.length, 2, 'Für jede Zeile genau ein Fulfillment');
+    assert.strictEqual(h.maxActiveCreates, 1, 'Fulfillments werden sequentiell gesendet');
+    assert.deepStrictEqual(
+        h.createCalls.map((call) => call.trackingNumber),
+        ['01906066268541', '1234567890123456'],
+        'Reihenfolge der Tabellenzeilen bleibt erhalten'
+    );
+    assert.strictEqual(h.createCalls[0].shippingCarrierCode, 'DPD');
+    assert.strictEqual(h.createCalls[1].shippingCarrierCode, 'Hermes');
+    assert.strictEqual(h.createCalls[0].orderId, 'A');
+    assert.strictEqual(h.createCalls[1].orderId, 'B');
+    assert.strictEqual(h.createCalls[0].pdfDataId, '1');
+
+    const firstBadge = h.cellFor('01906066268541').querySelector('.sp-ebay-reported-badge');
+    const secondBadge = h.cellFor('1234567890123456').querySelector('.sp-ebay-reported-badge');
+    assert.ok(firstBadge && firstBadge.textContent === '✓ eBay');
+    assert.ok(secondBadge && secondBadge.textContent === '✓ eBay');
+
+    const summary = modal.querySelector('.sp-ebay-batch-status');
+    assert.ok(summary.textContent.includes('2 von 2 erfolgreich'));
+
+    const firstStatus = findModalRow(h.doc, '01906066268541').querySelector('.sp-ebay-row-status');
+    assert.ok(firstStatus.textContent.includes('✓ Gemeldet'));
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('2 von 2')));
+});
+
+check('Doppelte Order-ID blockiert das Bestätigen', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        orders: [
+            { orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Set', quantity: 1 },
+            { orderId: 'B', buyer: 'Andreas Stegmann', item: 'LEGO Figur', quantity: 1 }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.doc.getElementById('sp-ebay-batch-open').click();
+    await wait(20);
+
+    const modal = h.doc.getElementById('sp-ebay-batch-modal');
+    const secondRow = findModalRow(h.doc, '1234567890123456');
+    const secondSelect = secondRow.querySelector('.sp-ebay-order-select');
+    secondSelect.value = 'A';
+    secondSelect.dispatchEvent({ type: 'change' });
+
+    const confirm = modal.querySelector('.sp-ebay-batch-confirm');
+    assert.strictEqual(confirm.disabled, true, 'Doppelte Order-ID deaktiviert Bestätigen');
+    assert.ok(modal.querySelector('.sp-ebay-batch-status').textContent.includes('mehrfach'));
+
+    assert.strictEqual(h.createCalls.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Runner
+// ---------------------------------------------------------------------------
+(async () => {
+    let failed = 0;
+    for (const test of tests) {
+        try {
+            await test.fn();
+            passed += 1;
+            console.log(`  ok  ${test.name}`);
+        } catch (error) {
+            failed += 1;
+            console.error(`  FAIL ${test.name}`);
+            console.error(error && error.stack ? error.stack : error);
+        }
+    }
+    console.log(`\n${passed} Tests bestanden${failed ? `, ${failed} fehlgeschlagen` : ''}.`);
+    if (failed > 0) process.exitCode = 1;
+})();

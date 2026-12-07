@@ -1480,11 +1480,12 @@
             span.after(copyBtn);
         });
 
-        // B) 14-stellige Paket-/Sendungsnummern (DPD) in Tabellen
+        // B) Paket-/Sendungsnummern in Tabellen – Multi-Carrier-Erkennung (DPD, DHL, Hermes, GLS, UPS)
         const trackingSpans = document.querySelectorAll('td.tdoverflow span[title]');
         trackingSpans.forEach((span) => {
             const text = span.getAttribute('title')?.trim() || '';
-            if (!/^\d{14}$/.test(text)) return;
+            const carrier = detectCarrierFromTracking(text);
+            if (!carrier) return;
             if (span.dataset.knsTrackingAdded === 'true') return;
             span.dataset.knsTrackingAdded = 'true';
 
@@ -1508,15 +1509,20 @@
                 }
             });
 
-            const dpdLink = document.createElement('a');
-            dpdLink.href = `https://tracking.dpd.de/status/de_DE/parcel/${trackingNumber}`;
-            dpdLink.target = '_blank';
-            dpdLink.rel = 'noopener noreferrer';
-            dpdLink.innerHTML = '🔗';
-            dpdLink.title = `Live DPD-Sendungsverfolgung für ${trackingNumber} öffnen`;
-            dpdLink.style.cssText = 'cursor:pointer; text-decoration:none; font-size:12px;';
+            const trackingLink = document.createElement('a');
+            trackingLink.href = getTrackingUrl(carrier, trackingNumber);
+            trackingLink.target = '_blank';
+            trackingLink.rel = 'noopener noreferrer';
+            trackingLink.innerHTML = '🔗';
+            trackingLink.title = `Live ${carrier}-Sendungsverfolgung für ${trackingNumber} öffnen`;
+            trackingLink.style.cssText = 'cursor:pointer; text-decoration:none; font-size:12px;';
 
-            container.append(copyBtn, dpdLink);
+            const carrierLabel = document.createElement('span');
+            carrierLabel.textContent = carrier;
+            carrierLabel.title = `Erkannter Versanddienstleister: ${carrier}`;
+            carrierLabel.style.cssText = 'font-size:10px;font-weight:600;color:#475569;';
+
+            container.append(copyBtn, trackingLink, carrierLabel);
             span.after(container);
         });
 
@@ -1815,6 +1821,991 @@
             container.append(printBtn, dlA4Btn, dlA6Btn, dlOrigLink);
             link.after(container);
         });
+    }
+
+    // --- 12.5 FEATURE: eBay-Reporting (Multi-Carrier-Erkennung & Sammel-Dialog) ---
+    const KNS_EBAY_CARRIERS = [
+        { value: 'DPD', label: 'DPD' },
+        { value: 'DHL', label: 'DHL' },
+        { value: 'Hermes', label: 'Hermes' },
+        { value: 'GLS', label: 'GLS' },
+        { value: 'UPS', label: 'UPS' },
+        { value: 'DeutschePost', label: 'Deutsche Post' }
+    ];
+
+    const KNS_CARRIER_TRACKING = [
+        {
+            carrier: 'DPD',
+            pattern: /^\d{14}$/,
+            url: (nr) => `https://tracking.dpd.de/status/de_DE/parcel/${nr}`
+        },
+        {
+            carrier: 'UPS',
+            pattern: /^1Z[0-9A-Z]{16}$/i,
+            url: (nr) => `https://www.ups.com/track?tracknum=${encodeURIComponent(nr)}`
+        },
+        {
+            carrier: 'DHL',
+            pattern: /^(?:0034\d{16}|JJD\d{12,18}|[A-Z]{2}\d{9}DE|\d{12}|\d{20})$/i,
+            url: (nr) => `https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode=${encodeURIComponent(nr)}`
+        },
+        {
+            carrier: 'Hermes',
+            pattern: /^(?:H\d{19}|\d{16}|\d{19})$/i,
+            url: (nr) => `https://www.myhermes.de/empfangen/sendungsverfolgung/sendungsinformation#${encodeURIComponent(nr)}`
+        },
+        {
+            carrier: 'GLS',
+            pattern: /^\d{11}$/,
+            url: (nr) => `https://www.gls-pakete.de/sendungsverfolgung?match=${encodeURIComponent(nr)}`
+        }
+    ];
+
+    const KNS_NAME_SALUTATIONS = ['herr', 'frau', 'dr', 'prof', 'firma', 'dipl', 'ing'];
+
+    // Cache der bereits an eBay gemeldeten Sendungen: trackingNumber -> reported-Eintrag
+    let knsReportedIndex = null;
+    let knsReportedRequested = false;
+
+    function detectCarrierFromTracking(trackingNumber) {
+        const value = String(trackingNumber == null ? '' : trackingNumber).trim();
+        if (!value) return null;
+        for (const entry of KNS_CARRIER_TRACKING) {
+            if (entry.pattern.test(value)) return entry.carrier;
+        }
+        return null;
+    }
+
+    function getTrackingUrl(carrier, trackingNumber) {
+        const value = String(trackingNumber == null ? '' : trackingNumber).trim();
+        const name = String(carrier == null ? '' : carrier).trim();
+        const entry = KNS_CARRIER_TRACKING.find(
+            (item) => item.carrier.toLowerCase() === name.toLowerCase()
+        );
+        if (entry) return entry.url(value);
+        if (name.toLowerCase() === 'deutsche post') {
+            return `https://www.deutschepost.de/sendung/simpleQuery.html?form.sendungsnummer=${encodeURIComponent(value)}`;
+        }
+        return KNS_CARRIER_TRACKING[0].url(value);
+    }
+
+    function normalizeRecipientName(name) {
+        let value = String(name == null ? '' : name)
+            .trim()
+            .toLowerCase()
+            .replace(/ä/g, 'ae')
+            .replace(/ö/g, 'oe')
+            .replace(/ü/g, 'ue')
+            .replace(/ß/g, 'ss');
+        // Satzzeichen zu Leerzeichen, damit "Dr." und "Firma," sauber getrennt werden
+        value = value.replace(/[.,;:()/\\-]/g, ' ');
+        value = value.replace(/[^a-z0-9\s]/g, ' ');
+        value = value.replace(/\s+/g, ' ').trim();
+
+        let changed = true;
+        while (changed && value) {
+            changed = false;
+            for (const salutation of KNS_NAME_SALUTATIONS) {
+                if (value === salutation) {
+                    value = '';
+                    changed = true;
+                    break;
+                }
+                if (value.startsWith(salutation + ' ')) {
+                    value = value.slice(salutation.length + 1).trim();
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return value.replace(/\s+/g, ' ').trim();
+    }
+
+    function isFuzzyNameMatch(normalizedA, normalizedB) {
+        if (!normalizedA || !normalizedB) return false;
+        if (normalizedA === normalizedB) return true;
+
+        const aTokens = normalizedA.split(' ').filter(Boolean);
+        const bTokens = normalizedB.split(' ').filter(Boolean);
+        if (!aTokens.length || !bTokens.length) return false;
+
+        // Vertauschte Wortreihenfolge ("Tubbesing Michael" <-> "Michael Tubbesing")
+        if (aTokens.slice().reverse().join(' ') === bTokens.join(' ')) return true;
+
+        const aLast = aTokens[aTokens.length - 1];
+        const bLast = bTokens[bTokens.length - 1];
+        if (!aLast || aLast !== bLast) return false;
+
+        const aFirst = aTokens[0];
+        const bFirst = bTokens[0];
+        if (!aFirst || !bFirst) return false;
+
+        // Nachname gleich + erster Buchstabe des Vornamens passt ("M Tubbesing" <-> "Michael Tubbesing")
+        return aFirst.charAt(0) === bFirst.charAt(0) && aFirst.charAt(0) !== '';
+    }
+
+    function matchParcelToOrders(parcel, openOrders) {
+        const orders = Array.isArray(openOrders) ? openOrders : [];
+        const rawName = parcel && (parcel.recipient || parcel.recipientName || parcel.buyer) || '';
+        const target = normalizeRecipientName(rawName);
+        if (!target) return { confidence: 'none', order: null, candidates: [] };
+
+        const exactMatches = orders.filter(
+            (order) => order && normalizeRecipientName(order.buyer) === target
+        );
+        if (exactMatches.length === 1) {
+            return { confidence: 'exact', order: exactMatches[0], candidates: exactMatches };
+        }
+        if (exactMatches.length > 1) {
+            return { confidence: 'ambiguous', order: exactMatches[0], candidates: exactMatches };
+        }
+
+        const fuzzyMatches = orders.filter(
+            (order) => order && isFuzzyNameMatch(target, normalizeRecipientName(order.buyer))
+        );
+        if (fuzzyMatches.length > 0) {
+            return { confidence: 'fuzzy', order: fuzzyMatches[0], candidates: fuzzyMatches };
+        }
+
+        return { confidence: 'none', order: null, candidates: [] };
+    }
+
+    function knsSendMessage(message) {
+        return new Promise((resolve) => {
+            try {
+                if (!extension || !extension.runtime || typeof extension.runtime.sendMessage !== 'function') {
+                    resolve({ ok: false, error: 'SendPilot-Extension ist nicht verfügbar.' });
+                    return;
+                }
+                extension.runtime.sendMessage(message, (response) => {
+                    const lastError = extension.runtime.lastError;
+                    if (lastError) {
+                        resolve({ ok: false, error: lastError.message || String(lastError) });
+                        return;
+                    }
+                    resolve(response || { ok: false, error: 'Keine Antwort von SendPilot.' });
+                });
+            } catch (error) {
+                resolve({ ok: false, error: error && error.message ? error.message : String(error) });
+            }
+        });
+    }
+
+    function knsCreate(tag, options) {
+        const element = document.createElement(tag);
+        const opts = options || {};
+        if (opts.id) element.id = opts.id;
+        if (opts.className) element.className = opts.className;
+        if (opts.text != null) element.textContent = String(opts.text);
+        if (opts.title != null) element.title = String(opts.title);
+        if (opts.type) element.type = opts.type;
+        if (opts.name) element.name = opts.name;
+        if (opts.value != null) element.value = opts.value;
+        if (opts.checked != null) element.checked = Boolean(opts.checked);
+        if (opts.selected != null) element.selected = Boolean(opts.selected);
+        if (opts.disabled != null) element.disabled = Boolean(opts.disabled);
+        if (opts.style) element.style.cssText = opts.style;
+        if (opts.dataset) {
+            Object.keys(opts.dataset).forEach((key) => {
+                element.dataset[key] = opts.dataset[key];
+            });
+        }
+        if (opts.attrs) {
+            Object.keys(opts.attrs).forEach((key) => {
+                element.setAttribute(key, opts.attrs[key]);
+            });
+        }
+        if (opts.children) {
+            opts.children.forEach((child) => {
+                if (child) element.appendChild(child);
+            });
+        }
+        return element;
+    }
+
+    function formatKnsDate(value) {
+        if (!value) return '';
+        const parsed = new Date(value);
+        if (!Number.isNaN(parsed.getTime())) {
+            try {
+                return parsed.toLocaleDateString('de-DE');
+            } catch (error) {
+                return String(value);
+            }
+        }
+        return String(value);
+    }
+
+    function readParcelFromRow(row, link) {
+        const cells = [];
+        if (row && row.children) {
+            for (const child of row.children) {
+                if (child && String(child.tagName || '').toUpperCase() === 'TD') cells.push(child);
+            }
+        }
+        const readCell = (index) => {
+            const cell = cells[index];
+            if (!cell) return '';
+            const span = cell.querySelector('span[title]');
+            const raw = span ? span.getAttribute('title') : cell.textContent;
+            return String(raw == null ? '' : raw).trim();
+        };
+        return {
+            row,
+            link,
+            dataid: (link && link.getAttribute('dataid')) || '',
+            trackingNumber: readCell(0),
+            date: readCell(1),
+            sender: readCell(2),
+            recipient: readCell(3),
+            weight: readCell(4)
+        };
+    }
+
+    function collectEbayParcels() {
+        const parcels = [];
+        document.querySelectorAll('a.openpdf[dataid]').forEach((link) => {
+            const row = link.closest('tr');
+            if (!row) return;
+            const parcel = readParcelFromRow(row, link);
+            if (parcel.trackingNumber) parcels.push(parcel);
+        });
+        return parcels;
+    }
+
+    function ensureEbayBatchBar() {
+        const existing = document.getElementById('sp-ebay-batch-bar');
+        if (existing) return existing;
+        const firstLink = document.querySelector('a.openpdf[dataid]');
+        if (!firstLink) return null;
+
+        const bar = knsCreate('div', { id: 'sp-ebay-batch-bar', className: 'sp-ebay-batch-bar' });
+        const info = knsCreate('span', { className: 'sp-ebay-batch-info', text: '📦 eBay-Reporting' });
+        const button = knsCreate('button', {
+            id: 'sp-ebay-batch-open',
+            type: 'button',
+            className: 'sp-ebay-batch-open',
+            text: '📦 Offene an eBay melden',
+            title: 'Alle noch nicht gemeldeten Paketscheine dieser Seite an eBay melden'
+        });
+        button.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            openEbayBatchModal(null);
+        });
+        bar.appendChild(info);
+        bar.appendChild(button);
+
+        const table = firstLink.closest('table');
+        if (table && table.parentElement) {
+            table.parentElement.insertBefore(bar, table);
+        } else {
+            document.body.appendChild(bar);
+        }
+        return bar;
+    }
+
+    function annotateEbayRows() {
+        collectEbayParcels().forEach((parcel) => {
+            // Button/Badge neben der Sendungsnummer (erste Zelle), nicht in der PDF-Aktionsspalte
+            const cell = parcel.row.querySelector('td') || parcel.link.closest('td');
+            if (!cell) return;
+            const reported = knsReportedIndex ? knsReportedIndex.get(parcel.trackingNumber) : null;
+            const existingBadge = cell.querySelector('.sp-ebay-reported-badge');
+            const existingButton = cell.querySelector('.sp-ebay-row-btn');
+
+            if (reported) {
+                if (existingButton) existingButton.remove();
+                const badge = existingBadge || knsCreate('span', { className: 'sp-ebay-reported-badge' });
+                badge.textContent = '✓ eBay';
+                badge.title = [
+                    'An eBay gemeldet',
+                    `Order-ID: ${reported.orderId || '–'}`,
+                    `Carrier: ${reported.carrier || '–'}`,
+                    reported.reportedAt ? `Datum: ${formatKnsDate(reported.reportedAt)}` : ''
+                ].filter(Boolean).join(' · ');
+                if (!existingBadge) cell.appendChild(badge);
+                return;
+            }
+
+            if (existingBadge) existingBadge.remove();
+            if (!existingButton) {
+                const capturedRow = parcel.row;
+                const capturedLink = parcel.link;
+                const rowButton = knsCreate('button', {
+                    type: 'button',
+                    className: 'sp-ebay-row-btn',
+                    text: 'eBay',
+                    title: 'Diesen Paketschein an eBay melden'
+                });
+                rowButton.addEventListener('click', (event) => {
+                    if (event && event.preventDefault) event.preventDefault();
+                    if (event && event.stopPropagation) event.stopPropagation();
+                    openEbayBatchModal(readParcelFromRow(capturedRow, capturedLink));
+                });
+                cell.appendChild(rowButton);
+            }
+        });
+    }
+
+    function ensureEbayReportingStyle() {
+        if (document.getElementById('sp-ebay-reporting-style')) return;
+        if (!document.head) return;
+        const style = document.createElement('style');
+        style.id = 'sp-ebay-reporting-style';
+        style.textContent = `
+            #sp-ebay-batch-bar {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                margin: 6px 0 8px 0;
+                padding: 6px 10px;
+                background: #eff6ff;
+                border: 1px solid #bfdbfe;
+                border-radius: 6px;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                font-size: 12px;
+            }
+            #sp-ebay-batch-bar .sp-ebay-batch-info { font-weight: 700; color: #1e40af; }
+            #sp-ebay-batch-open {
+                background: #2563eb;
+                color: #fff;
+                border: 0;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            .sp-ebay-row-btn {
+                margin-left: 6px;
+                background: #f1f5f9;
+                border: 1px solid #93c5fd;
+                color: #1d4ed8;
+                border-radius: 4px;
+                padding: 1px 6px;
+                font-size: 11px;
+                font-weight: 600;
+                cursor: pointer;
+                vertical-align: middle;
+            }
+            .sp-ebay-reported-badge {
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                margin-left: 6px;
+                background: #dcfce7;
+                border: 1px solid #86efac;
+                color: #15803d;
+                border-radius: 4px;
+                padding: 1px 6px;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-align: middle;
+            }
+            #sp-ebay-batch-modal {
+                position: fixed;
+                inset: 0;
+                z-index: 999998;
+                background: rgba(15, 23, 42, 0.55);
+                display: none;
+                align-items: center;
+                justify-content: center;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-box {
+                background: #fff;
+                border-radius: 10px;
+                box-shadow: 0 20px 50px rgba(0,0,0,0.35);
+                width: min(920px, 94vw);
+                max-height: 90vh;
+                display: flex;
+                flex-direction: column;
+                overflow: hidden;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 12px 16px;
+                border-bottom: 1px solid #e5e7eb;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-header strong { font-size: 14px; color: #1e3a8a; }
+            #sp-ebay-batch-modal .sp-ebay-batch-close {
+                background: transparent;
+                border: 0;
+                font-size: 16px;
+                cursor: pointer;
+                color: #6b7280;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-body {
+                padding: 12px 16px;
+                overflow-y: auto;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                font-size: 12px;
+                color: #1f2937;
+            }
+            #sp-ebay-batch-modal .sp-ebay-modal-row {
+                display: grid;
+                grid-template-columns: 22px minmax(150px, 1.1fr) 90px minmax(180px, 1.6fr) 90px;
+                gap: 6px;
+                align-items: center;
+                padding: 8px;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                background: #f8fafc;
+            }
+            #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="exact"] { border-color: #86efac; }
+            #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="ambiguous"],
+            #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="fuzzy"] { border-color: #fcd34d; }
+            #sp-ebay-batch-modal .sp-ebay-row-info { display: flex; flex-direction: column; gap: 1px; }
+            #sp-ebay-batch-modal .sp-ebay-row-tracking { font-weight: 700; }
+            #sp-ebay-batch-modal .sp-ebay-row-recipient { color: #334155; }
+            #sp-ebay-batch-modal .sp-ebay-row-date { color: #94a3b8; font-size: 11px; }
+            #sp-ebay-batch-modal select { font-size: 11px; padding: 3px; border: 1px solid #cbd5e1; border-radius: 4px; }
+            #sp-ebay-batch-modal .sp-ebay-row-status { font-size: 11px; font-weight: 600; white-space: nowrap; }
+            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="exact"],
+            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="success"] { color: #15803d; }
+            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="warn"] { color: #b45309; }
+            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="error"] { color: #b91c1c; }
+            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="pending"] { color: #2563eb; }
+            #sp-ebay-batch-modal .sp-ebay-order-preview {
+                grid-column: 2 / -1;
+                font-size: 11px;
+                color: #475569;
+                background: #fff;
+                border: 1px dashed #cbd5e1;
+                border-radius: 4px;
+                padding: 4px 6px;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-footer {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 10px 16px;
+                border-top: 1px solid #e5e7eb;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-status {
+                flex: 1;
+                font-size: 11px;
+                color: #b45309;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-cancel,
+            #sp-ebay-batch-modal .sp-ebay-batch-confirm,
+            #sp-ebay-batch-modal .sp-ebay-open-options {
+                border-radius: 4px;
+                padding: 6px 12px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-cancel {
+                background: #fff;
+                border: 1px solid #cbd5e1;
+                color: #475569;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-confirm {
+                background: #2563eb;
+                border: 1px solid #2563eb;
+                color: #fff;
+            }
+            #sp-ebay-batch-modal .sp-ebay-batch-confirm:disabled {
+                background: #cbd5e1;
+                border-color: #cbd5e1;
+                cursor: not-allowed;
+            }
+            #sp-ebay-batch-modal .sp-ebay-open-options {
+                background: #2563eb;
+                border: 1px solid #2563eb;
+                color: #fff;
+                align-self: flex-start;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    function ensureEbayModal() {
+        let modal = document.getElementById('sp-ebay-batch-modal');
+        if (modal) return modal;
+
+        modal = knsCreate('div', { id: 'sp-ebay-batch-modal', className: 'sp-ebay-batch-modal' });
+        modal.style.display = 'none';
+
+        const box = knsCreate('div', { className: 'sp-ebay-batch-box' });
+        const header = knsCreate('div', { className: 'sp-ebay-batch-header' });
+        header.appendChild(knsCreate('strong', { text: '📦 Offene Paketscheine an eBay melden' }));
+        const closeButton = knsCreate('button', {
+            type: 'button',
+            className: 'sp-ebay-batch-close',
+            text: '✕',
+            title: 'Schließen'
+        });
+        closeButton.addEventListener('click', closeEbayBatchModal);
+        header.appendChild(closeButton);
+
+        const body = knsCreate('div', { className: 'sp-ebay-batch-body' });
+
+        const footer = knsCreate('div', { className: 'sp-ebay-batch-footer' });
+        const status = knsCreate('span', { className: 'sp-ebay-batch-status' });
+        const cancel = knsCreate('button', {
+            type: 'button',
+            className: 'sp-ebay-batch-cancel',
+            text: 'Abbrechen'
+        });
+        cancel.addEventListener('click', closeEbayBatchModal);
+        const confirm = knsCreate('button', {
+            id: 'sp-ebay-batch-confirm',
+            type: 'button',
+            className: 'sp-ebay-batch-confirm',
+            text: 'Ausgewählte (0) jetzt an eBay melden',
+            disabled: true
+        });
+        confirm.addEventListener('click', () => {
+            void confirmEbayReporting();
+        });
+        footer.appendChild(status);
+        footer.appendChild(cancel);
+        footer.appendChild(confirm);
+
+        box.appendChild(header);
+        box.appendChild(body);
+        box.appendChild(footer);
+        modal.appendChild(box);
+        document.body.appendChild(modal);
+        return modal;
+    }
+
+    function openEbayBatchModal(focusParcel) {
+        ensureEbayReportingStyle();
+        const modal = ensureEbayModal();
+        modal.style.display = 'flex';
+        modal.dataset.reportingState = '';
+        modal.dataset.focusTracking = focusParcel ? focusParcel.trackingNumber : '';
+
+        const body = modal.querySelector('.sp-ebay-batch-body');
+        const status = modal.querySelector('.sp-ebay-batch-status');
+        const confirm = modal.querySelector('.sp-ebay-batch-confirm');
+        if (status) status.textContent = '';
+        if (confirm) {
+            confirm.disabled = true;
+            confirm.textContent = 'Ausgewählte (0) jetzt an eBay melden';
+        }
+        if (body) {
+            body.textContent = '';
+            body.appendChild(knsCreate('div', {
+                className: 'sp-ebay-loading',
+                text: '⏳ Lade offene eBay-Bestellungen…'
+            }));
+        }
+
+        knsSendMessage({
+            type: 'SENDPILOT_EBAY_GET_OPEN_ORDERS',
+            options: { days: 30, limit: 50 }
+        }).then((response) => {
+            renderEbayBatchModal(modal, response, modal.dataset.focusTracking || '');
+        });
+    }
+
+    function renderEbayBatchModal(modal, response, focusTracking) {
+        const body = modal.querySelector('.sp-ebay-batch-body');
+        if (!body) return;
+        body.textContent = '';
+
+        if (!response || response.ok !== true) {
+            const message = (response && response.error) || 'eBay-Bestellungen konnten nicht geladen werden.';
+            body.appendChild(knsCreate('div', { className: 'sp-ebay-error', text: message }));
+            if (response && (response.notConfigured || response.needsReauth)) {
+                const settings = knsCreate('button', {
+                    type: 'button',
+                    className: 'sp-ebay-open-options',
+                    text: 'SendPilot-Einstellungen öffnen'
+                });
+                settings.addEventListener('click', () => {
+                    knsSendMessage({ type: 'SENDPILOT_OPEN_OPTIONS' });
+                });
+                body.appendChild(settings);
+            }
+            const confirm = modal.querySelector('.sp-ebay-batch-confirm');
+            if (confirm) {
+                confirm.disabled = true;
+                confirm.textContent = 'Ausgewählte (0) jetzt an eBay melden';
+            }
+            return;
+        }
+
+        const orders = Array.isArray(response.orders) ? response.orders : [];
+        const reported = Array.isArray(response.reported) ? response.reported : [];
+        const needsReauth = Boolean(response.scopeInfo && response.scopeInfo.needsReauth);
+        modal.dataset.needsReauth = needsReauth ? 'true' : 'false';
+        if (Array.isArray(response.reported) || !knsReportedIndex) {
+            knsReportedIndex = new Map(reported.map((entry) => [entry.trackingNumber, entry]));
+        }
+
+        if (needsReauth) {
+            const reauthBox = knsCreate('div', {
+                className: 'sp-ebay-error',
+                text: 'Die bestehende eBay-Verbindung hat nur Lese-Rechte. Bitte einmalig in den SendPilot-Einstellungen neu verbinden, um Sendungsnummern melden zu können.'
+            });
+            const settings = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ebay-open-options',
+                text: 'SendPilot-Einstellungen öffnen'
+            });
+            settings.addEventListener('click', () => {
+                knsSendMessage({ type: 'SENDPILOT_OPEN_OPTIONS' });
+            });
+            body.appendChild(reauthBox);
+            body.appendChild(settings);
+        }
+
+        const parcels = collectEbayParcels().filter((parcel) => {
+            if (focusTracking) return parcel.trackingNumber === focusTracking;
+            return !(knsReportedIndex && knsReportedIndex.has(parcel.trackingNumber));
+        });
+
+        if (!parcels.length) {
+            body.appendChild(knsCreate('div', {
+                className: 'sp-ebay-empty',
+                text: focusTracking
+                    ? 'Kein offener Paketschein für diese Zeile gefunden.'
+                    : 'Alle Paketscheine dieser Seite sind bereits an eBay gemeldet.'
+            }));
+            const confirm = modal.querySelector('.sp-ebay-batch-confirm');
+            if (confirm) {
+                confirm.disabled = true;
+                confirm.textContent = 'Ausgewählte (0) jetzt an eBay melden';
+            }
+            annotateEbayRows();
+            return;
+        }
+
+        const usedOrderIds = new Set();
+
+        parcels.forEach((parcel) => {
+            const match = matchParcelToOrders(parcel, orders);
+            const selectedOrderId = match.order && match.order.orderId ? match.order.orderId : '';
+            const carrier = detectCarrierFromTracking(parcel.trackingNumber) || 'DPD';
+            let checked = false;
+            if (match.confidence === 'exact' && selectedOrderId && !usedOrderIds.has(selectedOrderId)) {
+                checked = true;
+                usedOrderIds.add(selectedOrderId);
+            }
+            const row = buildEbayModalRow(modal, parcel, orders, match, carrier, selectedOrderId, checked);
+            body.appendChild(row.element);
+        });
+
+        updateEbayModalFooter(modal);
+        annotateEbayRows();
+    }
+
+    function buildEbayModalRow(modal, parcel, orders, match, carrier, selectedOrderId, checked) {
+        const element = knsCreate('div', {
+            className: 'sp-ebay-modal-row',
+            dataset: {
+                tracking: parcel.trackingNumber,
+                confidence: match.confidence,
+                dataid: parcel.dataid || ''
+            }
+        });
+
+        const check = knsCreate('input', {
+            type: 'checkbox',
+            className: 'sp-ebay-row-check',
+            checked,
+            title: 'Paket an eBay melden'
+        });
+
+        const info = knsCreate('div', { className: 'sp-ebay-row-info' });
+        info.appendChild(knsCreate('span', {
+            className: 'sp-ebay-row-tracking',
+            text: parcel.trackingNumber
+        }));
+        info.appendChild(knsCreate('span', {
+            className: 'sp-ebay-row-recipient',
+            text: parcel.recipient || '–'
+        }));
+        info.appendChild(knsCreate('span', {
+            className: 'sp-ebay-row-date',
+            text: parcel.date || ''
+        }));
+
+        const carrierSelect = knsCreate('select', {
+            className: 'sp-ebay-carrier-select',
+            title: 'Versanddienstleister'
+        });
+        KNS_EBAY_CARRIERS.forEach((entry) => {
+            carrierSelect.appendChild(knsCreate('option', {
+                value: entry.value,
+                text: entry.label,
+                selected: entry.value === carrier
+            }));
+        });
+        carrierSelect.value = carrier;
+
+        const orderSelect = knsCreate('select', {
+            className: 'sp-ebay-order-select',
+            title: 'eBay-Bestellung'
+        });
+        orderSelect.appendChild(knsCreate('option', {
+            value: '',
+            text: '– Bestellung wählen –',
+            selected: !selectedOrderId
+        }));
+        orders.forEach((order) => {
+            const orderId = order.orderId || '';
+            const label = [order.orderId, order.buyer, order.item].filter(Boolean).join(' · ');
+            orderSelect.appendChild(knsCreate('option', {
+                value: orderId,
+                text: label || orderId || '–',
+                selected: orderId === selectedOrderId
+            }));
+        });
+        orderSelect.value = selectedOrderId;
+
+        const badge = confidenceBadge(match.confidence);
+        const status = knsCreate('span', {
+            className: 'sp-ebay-row-status',
+            text: badge.text
+        });
+        status.dataset.kind = badge.kind;
+
+        const previewSource = orders.find((order) => (order.orderId || '') === selectedOrderId) || null;
+        const preview = knsCreate('div', { className: 'sp-ebay-order-preview' });
+        renderOrderPreview(preview, previewSource);
+
+        orderSelect.addEventListener('change', () => {
+            const chosen = orders.find((order) => (order.orderId || '') === orderSelect.value) || null;
+            renderOrderPreview(preview, chosen);
+            updateEbayModalFooter(modal);
+        });
+        check.addEventListener('change', () => {
+            updateEbayModalFooter(modal);
+        });
+
+        element.appendChild(check);
+        element.appendChild(info);
+        element.appendChild(carrierSelect);
+        element.appendChild(orderSelect);
+        element.appendChild(status);
+        element.appendChild(preview);
+
+        return {
+            element,
+            parcel,
+            check,
+            carrierSelect,
+            orderSelect,
+            preview,
+            status,
+            match
+        };
+    }
+
+    function confidenceBadge(confidence) {
+        if (confidence === 'exact') return { text: '✓ Eindeutig', kind: 'exact' };
+        if (confidence === 'ambiguous' || confidence === 'fuzzy') return { text: '⚠ Prüfen', kind: 'warn' };
+        return { text: '– Offen', kind: 'none' };
+    }
+
+    function renderOrderPreview(container, order) {
+        container.textContent = '';
+        if (!order) {
+            container.appendChild(knsCreate('div', {
+                className: 'sp-ebay-preview-empty',
+                text: 'Keine Bestellung ausgewählt'
+            }));
+            return;
+        }
+        const quantity = order.quantity != null ? order.quantity : 1;
+        container.appendChild(knsCreate('div', {
+            className: 'sp-ebay-preview-item',
+            text: `Artikel: ${order.item || '–'} (${quantity})`
+        }));
+        const address = [
+            order.buyer,
+            order.street,
+            [order.zip, order.city].filter(Boolean).join(' '),
+            order.country
+        ].filter(Boolean).join(', ');
+        container.appendChild(knsCreate('div', {
+            className: 'sp-ebay-preview-address',
+            text: address || '–'
+        }));
+    }
+
+    function updateEbayModalFooter(modal) {
+        if (!modal) return;
+        const rows = modal.querySelectorAll('.sp-ebay-modal-row');
+        const seenOrderIds = new Set();
+        const duplicateOrderIds = new Set();
+        let selected = 0;
+        let missingOrder = 0;
+
+        rows.forEach((rowElement) => {
+            const check = rowElement.querySelector('.sp-ebay-row-check');
+            if (!check || !check.checked) return;
+            selected += 1;
+            const orderSelect = rowElement.querySelector('.sp-ebay-order-select');
+            const orderId = orderSelect ? orderSelect.value : '';
+            if (!orderId) {
+                missingOrder += 1;
+                return;
+            }
+            if (seenOrderIds.has(orderId)) duplicateOrderIds.add(orderId);
+            else seenOrderIds.add(orderId);
+        });
+
+        const confirm = modal.querySelector('.sp-ebay-batch-confirm');
+        const status = modal.querySelector('.sp-ebay-batch-status');
+        const hasDuplicates = duplicateOrderIds.size > 0;
+
+        if (confirm) {
+            confirm.textContent = `Ausgewählte (${selected}) jetzt an eBay melden`;
+            confirm.disabled = selected === 0
+                || hasDuplicates
+                || missingOrder > 0
+                || modal.dataset.needsReauth === 'true'
+                || modal.dataset.reportingState === 'running'
+                || modal.dataset.reportingState === 'done';
+        }
+
+        if (status && modal.dataset.reportingState !== 'running' && modal.dataset.reportingState !== 'done') {
+            if (hasDuplicates) {
+                status.textContent = `⚠ ${duplicateOrderIds.size} Bestellung(en) mehrfach ausgewählt`;
+                status.dataset.kind = 'warn';
+            } else if (missingOrder > 0) {
+                status.textContent = '⚠ Bitte für jede ausgewählte Zeile eine Bestellung wählen';
+                status.dataset.kind = 'warn';
+            } else {
+                status.textContent = '';
+                status.dataset.kind = '';
+            }
+        }
+    }
+
+    function collectEbaySelections(modal) {
+        const selections = [];
+        modal.querySelectorAll('.sp-ebay-modal-row').forEach((rowElement) => {
+            const check = rowElement.querySelector('.sp-ebay-row-check');
+            if (!check || !check.checked) return;
+            const carrierSelect = rowElement.querySelector('.sp-ebay-carrier-select');
+            const orderSelect = rowElement.querySelector('.sp-ebay-order-select');
+            selections.push({
+                element: rowElement,
+                trackingNumber: rowElement.dataset.tracking || '',
+                dataid: rowElement.dataset.dataid || '',
+                carrier: carrierSelect ? carrierSelect.value : 'DPD',
+                orderId: orderSelect ? orderSelect.value : ''
+            });
+        });
+        return selections;
+    }
+
+    function setEbayRowStatus(rowElement, text, kind) {
+        const status = rowElement.querySelector('.sp-ebay-row-status');
+        if (!status) return;
+        status.textContent = text;
+        status.dataset.kind = kind || '';
+    }
+
+    function markEbayReported(trackingNumber, info) {
+        if (!trackingNumber) return;
+        if (!knsReportedIndex) knsReportedIndex = new Map();
+        knsReportedIndex.set(trackingNumber, info);
+        annotateEbayRows();
+    }
+
+    function confirmEbayReporting() {
+        const modal = document.getElementById('sp-ebay-batch-modal');
+        if (!modal) return Promise.resolve();
+        if (modal.dataset.reportingState === 'running') return Promise.resolve();
+
+        const selections = collectEbaySelections(modal);
+        if (!selections.length) return Promise.resolve();
+
+        const orderIds = selections.map((selection) => selection.orderId).filter(Boolean);
+        const hasDuplicates = new Set(orderIds).size !== orderIds.length;
+        if (hasDuplicates || selections.some((selection) => !selection.orderId)) {
+            updateEbayModalFooter(modal);
+            return Promise.resolve();
+        }
+
+        modal.dataset.reportingState = 'running';
+        updateEbayModalFooter(modal);
+
+        const run = async () => {
+            let success = 0;
+            for (const selection of selections) {
+                setEbayRowStatus(selection.element, '⏳ Wird gemeldet…', 'pending');
+                const response = await knsSendMessage({
+                    type: 'SENDPILOT_EBAY_CREATE_FULFILLMENT',
+                    orderId: selection.orderId,
+                    trackingNumber: selection.trackingNumber,
+                    shippingCarrierCode: selection.carrier,
+                    pdfDataId: selection.dataid
+                });
+                if (response && response.ok) {
+                    success += 1;
+                    setEbayRowStatus(selection.element, '✓ Gemeldet', 'success');
+                    markEbayReported(selection.trackingNumber, {
+                        orderId: response.orderId || selection.orderId,
+                        trackingNumber: selection.trackingNumber,
+                        carrier: response.carrier || selection.carrier,
+                        fulfillmentId: response.fulfillmentId || '',
+                        pdfDataId: selection.dataid,
+                        reportedAt: response.reportedAt || new Date().toISOString()
+                    });
+                } else {
+                    const reason = (response && response.error) ? response.error : 'Unbekannter Fehler';
+                    setEbayRowStatus(selection.element, `✗ Fehler: ${reason}`, 'error');
+                }
+            }
+
+            const summary = `${success} von ${selections.length} erfolgreich an eBay gemeldet`;
+            const status = modal.querySelector('.sp-ebay-batch-status');
+            if (status) {
+                status.textContent = summary;
+                status.dataset.kind = success === selections.length ? 'success' : 'warn';
+            }
+            modal.dataset.reportingState = 'done';
+            showToast(summary, success === selections.length ? 'success' : 'warn');
+            updateEbayModalFooter(modal);
+        };
+
+        return run();
+    }
+
+    function closeEbayBatchModal() {
+        const modal = document.getElementById('sp-ebay-batch-modal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    function loadEbayReportedBadges() {
+        if (knsReportedRequested) return;
+        knsReportedRequested = true;
+        knsSendMessage({ type: 'SENDPILOT_EBAY_GET_REPORTED' }).then((response) => {
+            if (response && response.ok && Array.isArray(response.reported)) {
+                knsReportedIndex = new Map(
+                    response.reported.map((entry) => [entry.trackingNumber, entry])
+                );
+                annotateEbayRows();
+            }
+        });
+    }
+
+    function setupEbayReporting() {
+        if (isIframe) return;
+        if (!currentPath || !currentPath.includes('meinepaketscheine')) return;
+
+        const hasLinks = document.querySelector('a.openpdf[dataid]');
+        const hasBar = document.getElementById('sp-ebay-batch-bar');
+        if (!hasLinks && !hasBar) return;
+
+        ensureEbayReportingStyle();
+        ensureEbayBatchBar();
+        annotateEbayRows();
+        loadEbayReportedBadges();
     }
 
     // --- 13. FEATURE: Vom Warenkorb automatisch zur Kasse weiterleiten ---
@@ -2318,6 +3309,7 @@
         setupPortalTopMenu();
         setupRemovePhoneSidebar();
         setupCopyTools();
+        setupEbayReporting();
         setupAutoCheckout();
         setupQualityOfLife();
         setupControlPanel();

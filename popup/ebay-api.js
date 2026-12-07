@@ -1,4 +1,4 @@
-/* SendPilot – eBay Sell Fulfillment API (Bestellungen lesen)
+/* SendPilot – eBay Sell Fulfillment API (Bestellungen lesen & Sendungen melden)
  *
  * Warum es einen kleinen Umweg braucht:
  *  - eBay erwartet als `redirect_uri` keine URL, sondern eine **RuName**.
@@ -19,7 +19,7 @@
  * Sicherheit:
  *  - Client-Secret liegt nur in chrome.storage.local (nicht syncen, nicht loggen)
  *  - Refresh-Token ebenso; niemals in URLs
- *  - Scope bewusst readonly
+ *  - Scope sell.fulfillment (Lesen + Melden von Sendungsnummern)
  */
 
 const EBAY = (() => {
@@ -38,9 +38,16 @@ const EBAY = (() => {
         }
     };
 
-    const SCOPES = [
-        'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly'
-    ];
+    const WRITE_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment';
+    const READONLY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly';
+
+    const SCOPES = [WRITE_SCOPE];
+
+    /** Prüft, ob der Token den Schreib-Scope als eigenständiges Token enthält. */
+    function hasWriteScope(tokens) {
+        if (!tokens || typeof tokens.scope !== 'string') return false;
+        return tokens.scope.split(/\s+/).includes(WRITE_SCOPE);
+    }
 
     const KEYS = {
         config: 'sendpilot.ebay.api',      // clientId, clientSecret, ruName, env
@@ -168,20 +175,25 @@ const EBAY = (() => {
         return {
             accessToken: data.access_token,
             refreshToken: data.refresh_token,
-            expiresAt: Date.now() + (Number(data.expires_in) || 7200) * 1000 - 60000
+            expiresAt: Date.now() + (Number(data.expires_in) || 7200) * 1000 - 60000,
+            scope: SCOPES.join(' ')
         };
     }
 
     /**
      * Erneuert das Access-Token mit dem Refresh-Token (Scope muss erneut mit).
+     * Bestehende Verbindungen ohne Schreib-Scope werden weiterhin readonly erneuert,
+     * damit sie nicht in invalid_scope laufen und Bestellungen weiter lesen können.
      */
-    async function refreshAccessToken(config, refreshToken) {
+    async function refreshAccessToken(config, refreshToken, previousTokens = {}) {
         const env = ENVIRONMENTS[config.env] || ENVIRONMENTS.production;
         const basic = btoa(`${config.clientId}:${config.clientSecret}`);
+        const reuseReadonlyScope = !hasWriteScope(previousTokens);
+        const scope = reuseReadonlyScope ? READONLY_SCOPE : WRITE_SCOPE;
         const body = new URLSearchParams({
             grant_type: 'refresh_token',
             refresh_token: refreshToken,
-            scope: SCOPES.join(' ')
+            scope
         });
 
         const response = await fetch(`${env.apiHost}/identity/v1/oauth2/token`, {
@@ -200,7 +212,10 @@ const EBAY = (() => {
         return {
             accessToken: data.access_token,
             refreshToken: data.refresh_token || refreshToken,
-            expiresAt: Date.now() + (Number(data.expires_in) || 7200) * 1000 - 60000
+            expiresAt: Date.now() + (Number(data.expires_in) || 7200) * 1000 - 60000,
+            scope: reuseReadonlyScope
+                ? (previousTokens.scope || READONLY_SCOPE)
+                : (previousTokens.scope || WRITE_SCOPE)
         };
     }
 
@@ -219,7 +234,7 @@ const EBAY = (() => {
         if (!tokens.refreshToken) {
             throw new Error('Keine eBay-Autorisierung vorhanden – bitte in den Einstellungen verbinden.');
         }
-        const fresh = await refreshAccessToken(config, tokens.refreshToken);
+        const fresh = await refreshAccessToken(config, tokens.refreshToken, tokens);
         await saveTokens(fresh);
         return { config, accessToken: fresh.accessToken };
     }
@@ -242,7 +257,7 @@ const EBAY = (() => {
             limit: String(limit)
         });
         if (options.unfulfilledOnly !== false) {
-            params.set('filter', `order.creationDate:[${from}..],order.orderFulfillmentStatus:{FULFILLED}`);
+            params.set('filter', `order.creationDate:[${from}..],order.orderFulfillmentStatus:{NOT_STARTED|IN_PROGRESS}`);
         }
 
         const response = await fetch(`${env.apiHost}/sell/fulfillment/v1/order?${params.toString()}`, {
@@ -268,17 +283,26 @@ const EBAY = (() => {
         const shipTo = fulfillment.shippingStep?.shipTo || {};
         const address = shipTo.contactAddress || {};
         const item = (order.lineItems || [])[0] || {};
+        const lineItems = (order.lineItems || [])
+            .map((li) => ({
+                lineItemId: li.lineItemId || '',
+                quantity: Number(li.quantity) || 1,
+                title: li.title || ''
+            }))
+            .filter((li) => li.lineItemId);
 
         const street = [address.addressLine1, address.addressLine2].filter(Boolean).join(' ');
         return {
             orderId: order.orderId || '',
             buyer: shipTo.fullName || order.buyer?.username || '',
+            buyerUsername: order.buyer?.username || '',
             street,
             zip: address.postalCode || '',
             city: address.city || '',
             country: address.countryCode || 'DE',
             item: item.title || '',
             quantity: item.quantity || 1,
+            lineItems,
             total: order.pricingSummary?.total?.value
                 ? `${order.pricingSummary.total.value} ${order.pricingSummary.total.currency || 'EUR'}`
                 : '',
@@ -310,6 +334,7 @@ const EBAY = (() => {
     async function status() {
         const config = await getConfig();
         const tokens = await getTokens();
+        const write = hasWriteScope(tokens);
         return {
             configured: Boolean(config?.clientId && config?.clientSecret && config?.ruName),
             clientId: config?.clientId ? `${config.clientId.slice(0, 8)}…` : '',
@@ -318,13 +343,18 @@ const EBAY = (() => {
             connected: Boolean(tokens.refreshToken),
             accessTokenValid: Boolean(tokens.accessToken && tokens.expiresAt && Date.now() < tokens.expiresAt),
             redirectUrl: redirectUrl(),
-            scope: SCOPES[0]
+            hasWriteScope: write,
+            needsReauth: Boolean(tokens.refreshToken && !write),
+            scope: tokens.scope || ''
         };
     }
 
     return {
         ENVIRONMENTS,
         SCOPES,
+        WRITE_SCOPE,
+        READONLY_SCOPE,
+        hasWriteScope,
         KEYS,
         getConfig,
         saveConfig,

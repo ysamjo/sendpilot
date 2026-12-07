@@ -124,6 +124,11 @@
         <p class="hint">Statt Adressen von Hand zu kopieren, liest SendPilot die offenen Verkäufe direkt
             über die eBay Sell Fulfillment API. Einmal einrichten, danach läuft es ~18 Monate ohne erneutes Einloggen.</p>
         <div id="ebay-status" class="usage">–</div>
+        <div id="ebay-reauth" class="warn" role="alert" hidden>
+            <strong>Nur Lese-Rechte:</strong> Die bestehende eBay-Verbindung hat noch keinen Schreib-Scope.
+            Für das Melden von Sendungsnummern bitte einmalig neu verbinden.
+            <button type="button" id="ebay-reauth-connect" class="warn-button">Mit eBay verbinden</button>
+        </div>
         <details id="ebay-setup">
             <summary>Einrichtung (einmalig, ca. 5 Minuten)</summary>
             <ol class="steps">
@@ -135,7 +140,8 @@
                     <button type="button" id="ebay-copy-redirect" class="ghost small">kopieren</button>
                 </li>
                 <li>OAuth Enabled ankreuzen, speichern. Werte unten eintragen und „Verbinden“ klicken.</li>
-                <li>Passende Scopes im Keyset freischalten: <code class="mono">sell.fulfillment.readonly</code></li>
+                <li>Passende Scopes im Keyset freischalten: <code class="mono">sell.fulfillment</code>
+                    (für das Melden von Sendungsnummern; Lesen ist darin enthalten)</li>
             </ol>
         </details>
         <div class="grid3">

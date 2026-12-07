@@ -166,7 +166,17 @@ const EBAY_API = {
     tokens: 'sendpilot.ebay.tokens',
     orders: 'sendpilot.ebay.orders'
 };
-const EBAY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly';
+const EBAY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment';
+const EBAY_READONLY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly';
+const EBAY_REPORTED_KEY = 'sendpilot.ebay.reported';
+const EBAY_REPORTED_TTL = 30 * 86400000;
+const EBAY_REPORTED_LIMIT = 500;
+
+/** Prüft, ob der Token den Schreib-Scope als eigenständiges Token enthält. */
+function hasWriteScope(tokens) {
+    if (!tokens || typeof tokens.scope !== 'string') return false;
+    return tokens.scope.split(/\s+/).includes(EBAY_SCOPE);
+}
 
 function ebayEnv(name) {
     if (name === 'sandbox') {
@@ -182,15 +192,25 @@ function mapEbayOrder(order) {
     const address = shipTo.contactAddress || {};
     const item = (order.lineItems || [])[0] || {};
     const street = [address.addressLine1, address.addressLine2].filter(Boolean).join(' ');
+    const lineItems = (order.lineItems || [])
+        .map((li) => ({
+            lineItemId: li.lineItemId || '',
+            quantity: Number(li.quantity) || 1,
+            title: li.title || ''
+        }))
+        .filter((li) => li.lineItemId);
     return {
         orderId: order.orderId || '',
         buyer: shipTo.fullName || (order.buyer && order.buyer.username) || '',
+        buyerUsername: (order.buyer && order.buyer.username) || '',
+        legacyOrderId: order.legacyOrderId || '',
         street,
         zip: address.postalCode || '',
         city: address.city || '',
         country: address.countryCode || 'DE',
         item: item.title || '',
         quantity: item.quantity || 1,
+        lineItems,
         total: order.pricingSummary && order.pricingSummary.total
             ? `${order.pricingSummary.total.value} ${order.pricingSummary.total.currency || 'EUR'}`
             : '',
@@ -215,6 +235,10 @@ async function ebayAccessToken() {
         throw new Error('Keine eBay-Autorisierung – bitte in den Einstellungen verbinden.');
     }
     const env = ebayEnv(config.env);
+    // Bestehende Verbindungen ohne Schreib-Scope dürfen nicht in invalid_scope laufen:
+    // für sie weiterhin mit readonly erneuern und den bisherigen Scope behalten.
+    const reuseReadonlyScope = !hasWriteScope(tokens);
+    const refreshScope = reuseReadonlyScope ? EBAY_READONLY_SCOPE : EBAY_SCOPE;
     const response = await fetch(`${env.api}/identity/v1/oauth2/token`, {
         method: 'POST',
         headers: {
@@ -224,7 +248,7 @@ async function ebayAccessToken() {
         body: new URLSearchParams({
             grant_type: 'refresh_token',
             refresh_token: tokens.refreshToken,
-            scope: EBAY_SCOPE
+            scope: refreshScope
         }).toString()
     });
     const data = await response.json().catch(() => ({}));
@@ -234,10 +258,29 @@ async function ebayAccessToken() {
     const fresh = {
         accessToken: data.access_token,
         refreshToken: data.refresh_token || tokens.refreshToken,
-        expiresAt: Date.now() + (Number(data.expires_in) || 7200) * 1000 - 60000
+        expiresAt: Date.now() + (Number(data.expires_in) || 7200) * 1000 - 60000,
+        scope: reuseReadonlyScope
+            ? (tokens.scope || EBAY_READONLY_SCOPE)
+            : (tokens.scope || EBAY_SCOPE)
     };
     await chrome.storage.local.set({ [EBAY_API.tokens]: fresh });
     return { config, accessToken: fresh.accessToken };
+}
+
+/** Liest die aktuellen eBay-Tokens (ohne sie zu erneuern). */
+async function getEbayTokens() {
+    const result = await chrome.storage.local.get(EBAY_API.tokens);
+    return result[EBAY_API.tokens] || {};
+}
+
+/** Statusinfo für Scope/Re-Auth, ohne Secrets. */
+function ebayScopeInfo(tokens) {
+    const write = hasWriteScope(tokens);
+    return {
+        hasWriteScope: write,
+        scope: (tokens && tokens.scope) || '',
+        needsReauth: Boolean(tokens && tokens.refreshToken && !write)
+    };
 }
 
 /** Holt Bestellungen der letzten N Tage (eBay-Limit: 90) und legt sie ab. */
@@ -251,7 +294,7 @@ async function syncEbayOrders(options = {}) {
     if (options.unfulfilledOnly === false) {
         params.set('filter', `order.creationDate:[${from}..]`);
     } else {
-        params.set('filter', `order.creationDate:[${from}..],order.orderFulfillmentStatus:{FULFILLED}`);
+        params.set('filter', `order.creationDate:[${from}..],order.orderFulfillmentStatus:{NOT_STARTED|IN_PROGRESS}`);
     }
 
     const response = await fetch(`${env.api}/sell/fulfillment/v1/order?${params.toString()}`, {
@@ -267,6 +310,178 @@ async function syncEbayOrders(options = {}) {
         .filter((order) => order.orderId);
     await chrome.storage.local.set({ [EBAY_API.orders]: mapped.slice(0, EBAY_LIMIT) });
     return mapped;
+}
+
+// --- Persistentes Protokoll gemeldeter Sendungen -----------------------
+
+/** Entfernt Einträge, die älter als die TTL sind. */
+function pruneReported(list, now = Date.now()) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((entry) => entry
+        && typeof entry.reportedAt === 'number'
+        && now - entry.reportedAt < EBAY_REPORTED_TTL);
+}
+
+/** Liest das Protokoll und entfernt dabei abgelaufene Einträge. */
+async function getReported() {
+    const result = await chrome.storage.local.get(EBAY_REPORTED_KEY);
+    const list = Array.isArray(result[EBAY_REPORTED_KEY]) ? result[EBAY_REPORTED_KEY] : [];
+    const pruned = pruneReported(list);
+    if (pruned.length !== list.length) {
+        await chrome.storage.local.set({ [EBAY_REPORTED_KEY]: pruned });
+    }
+    return pruned;
+}
+
+/** Hängt einen gemeldeten Versand an (prunt, begrenzt auf 500). */
+async function addReported(entry) {
+    const list = await getReported();
+    list.unshift(entry);
+    const trimmed = list.slice(0, EBAY_REPORTED_LIMIT);
+    await chrome.storage.local.set({ [EBAY_REPORTED_KEY]: trimmed });
+    return entry;
+}
+
+/** Sucht einen bereits gemeldeten Eintrag anhand orderId oder trackingNumber. */
+function findReported(list, orderId, trackingNumber) {
+    return (Array.isArray(list) ? list : []).find((entry) => entry
+        && ((orderId && entry.orderId === orderId)
+            || (trackingNumber && entry.trackingNumber === trackingNumber)));
+}
+
+// --- Sendungsnummer an eBay melden -------------------------------------
+
+/**
+ * Meldet eine Sendungsnummer über die Sell Fulfillment API.
+ * Validiert lokal, prüft auf Duplikate, lädt die Bestellung als Pre-flight
+ * (Status/Storno + frische lineItems) und legt danach das shipping_fulfillment an.
+ */
+async function createShippingFulfillment(params = {}) {
+    const orderId = String(params.orderId || '').trim();
+    const trackingNumber = String(params.trackingNumber || '').trim();
+    const shippingCarrierCode = String(params.shippingCarrierCode || '').trim();
+    const pdfDataId = String(params.pdfDataId || '').trim();
+
+    if (!orderId || !trackingNumber || !shippingCarrierCode) {
+        return {
+            ok: false,
+            error: 'orderId, trackingNumber und shippingCarrierCode sind Pflicht.'
+        };
+    }
+
+    const store = await chrome.storage.local.get([EBAY_API.config, EBAY_API.tokens]);
+    const config = store[EBAY_API.config];
+    const tokens = store[EBAY_API.tokens] || {};
+    if (!config || !config.clientId || !config.clientSecret || !config.ruName) {
+        return {
+            ok: false,
+            notConfigured: true,
+            error: 'eBay-API ist nicht eingerichtet (Einstellungen → eBay-API).'
+        };
+    }
+    if (!hasWriteScope(tokens)) {
+        return {
+            ok: false,
+            needsReauth: true,
+            error: 'eBay-Verbindung benötigt Schreibrechte (sell.fulfillment). Bitte in den SendPilot-Einstellungen neu verbinden.'
+        };
+    }
+
+    let accessToken;
+    try {
+        accessToken = (await ebayAccessToken()).accessToken;
+    } catch (error) {
+        return {
+            ok: false,
+            notConfigured: !tokens.refreshToken,
+            needsReauth: Boolean(tokens.refreshToken && !hasWriteScope(tokens)),
+            error: String(error.message || error)
+        };
+    }
+
+    const reported = await getReported();
+    if (findReported(reported, orderId, trackingNumber)) {
+        return {
+            ok: false,
+            alreadyReported: true,
+            error: 'Bestellung oder Sendungsnummer wurde bereits an eBay gemeldet.'
+        };
+    }
+
+    const env = ebayEnv(config.env);
+    const orderUrl = `${env.api}/sell/fulfillment/v1/order/${encodeURIComponent(orderId)}`;
+
+    const preflight = await fetch(orderUrl, {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+    });
+    const preData = await preflight.json().catch(() => ({}));
+    if (!preflight.ok) {
+        const err = (preData.errors && preData.errors[0]) || {};
+        return {
+            ok: false,
+            error: err.longMessage || err.message || `Bestellung konnte nicht geladen werden (HTTP ${preflight.status})`
+        };
+    }
+    if (preData.orderFulfillmentStatus === 'FULFILLED') {
+        return { ok: false, error: 'Bestellung ist bei eBay bereits als versendet markiert.' };
+    }
+    if (preData.cancelStatus && preData.cancelStatus.cancelState === 'CANCELED') {
+        return { ok: false, error: 'Bestellung wurde storniert und kann nicht gemeldet werden.' };
+    }
+
+    const lineItems = (Array.isArray(preData.lineItems) ? preData.lineItems : [])
+        .map((li) => ({ lineItemId: li.lineItemId || '', quantity: Number(li.quantity) || 1 }))
+        .filter((li) => li.lineItemId);
+    if (!lineItems.length) {
+        return { ok: false, error: 'Bestellung enthält keine meldbaren Positionen (lineItems).' };
+    }
+
+    const response = await fetch(`${orderUrl}/shipping_fulfillment`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+        },
+        body: JSON.stringify({ lineItems, shippingCarrierCode, trackingNumber })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const err = (data.errors && data.errors[0]) || {};
+        return {
+            ok: false,
+            error: err.longMessage || err.message || `Melden fehlgeschlagen (HTTP ${response.status})`
+        };
+    }
+
+    let fulfillmentId = '';
+    const location = response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('Location')
+        : '';
+    if (location) {
+        const segments = String(location).split('/').filter(Boolean);
+        fulfillmentId = segments[segments.length - 1] || '';
+    }
+    if (!fulfillmentId) fulfillmentId = data.fulfillmentId || '';
+
+    const reportedAt = Date.now();
+    await addReported({
+        orderId,
+        trackingNumber,
+        carrier: shippingCarrierCode,
+        fulfillmentId,
+        pdfDataId,
+        reportedAt
+    });
+
+    return {
+        ok: true,
+        orderId,
+        trackingNumber,
+        carrier: shippingCarrierCode,
+        fulfillmentId,
+        reportedAt
+    };
 }
 
 /**
@@ -366,6 +581,56 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         syncEbayOrders(message.options)
             .then((orders) => sendResponse({ ok: true, count: orders.length }))
             .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    if (message.type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS') {
+        (async () => {
+            const options = message.options || {};
+            try {
+                const orders = await syncEbayOrders({
+                    unfulfilledOnly: true,
+                    days: options.days || 30,
+                    limit: options.limit || 50
+                });
+                const reported = await getReported();
+                const scopeInfo = ebayScopeInfo(await getEbayTokens());
+                sendResponse({ ok: true, orders, reported, scopeInfo });
+            } catch (error) {
+                const store = await chrome.storage.local.get([EBAY_API.config, EBAY_API.tokens]);
+                const config = store[EBAY_API.config];
+                const tokens = store[EBAY_API.tokens] || {};
+                const missingConfig = !config || !config.clientId || !config.clientSecret || !config.ruName;
+                sendResponse({
+                    ok: false,
+                    error: String(error.message || error),
+                    notConfigured: missingConfig || !tokens.refreshToken,
+                    needsReauth: Boolean(tokens.refreshToken && !hasWriteScope(tokens))
+                });
+            }
+        })();
+        return true;
+    }
+
+    if (message.type === 'SENDPILOT_EBAY_GET_REPORTED') {
+        (async () => {
+            const reported = await getReported();
+            sendResponse({ ok: true, reported, scopeInfo: ebayScopeInfo(await getEbayTokens()) });
+        })().catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    if (message.type === 'SENDPILOT_EBAY_CREATE_FULFILLMENT') {
+        createShippingFulfillment(message.params || message)
+            .then((res) => sendResponse(res))
+            .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    if (message.type === 'SENDPILOT_OPEN_OPTIONS') {
+        chrome.runtime.openOptionsPage()
+            .then(() => sendResponse({ ok: true }))
+            .catch((error) => sendResponse({ ok: false, error: String(error) }));
         return true;
     }
 

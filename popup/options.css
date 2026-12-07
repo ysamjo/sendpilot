@@ -313,6 +313,24 @@ button.small {
 .msg.ok { background: #ecfdf5; color: #065f46; }
 .msg.err { background: #fef2f2; color: #991b1b; }
 
+.warn {
+    margin: 12px 0;
+    padding: 10px 12px;
+    border: 1px solid #f59e0b;
+    border-radius: 8px;
+    background: #fffbeb;
+    color: #92400e;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.warn-button {
+    margin-left: 6px;
+    background: #f59e0b;
+    color: #fff;
+    border: 1px solid #d97706;
+}
+
 .ebay-orders { margin-top: 12px; display: grid; gap: 8px; }
 
 .ebay-order {

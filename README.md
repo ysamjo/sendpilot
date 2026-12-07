@@ -47,7 +47,7 @@ Bestellungen über die offizielle **Sell Fulfillment API** lesen. Dafür wird ei
 2. *User Tokens* → *Add eBay Redirect URL* → RuName übernehmen.
 3. Als *Auth accepted URL* die in den Einstellungen angezeigte `chromiumapp.org`-Adresse eintragen,
    *OAuth Enabled* ankreuzen, speichern.
-4. Scope `sell.fulfillment.readonly` für das Keyset freischalten.
+4. Scope `sell.fulfillment` für das Keyset freischalten (für Bestellungen lesen und Sendungsnummern melden).
 5. Werte in *Einstellungen → eBay-API* eintragen → **Speichern** → **Verbinden** → **Bestellungen laden**.
 
 **Haltbarkeit der Tokens:**
