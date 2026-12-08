@@ -375,12 +375,21 @@ function createHarness(options = {}) {
         }
     };
 
+    const scheduledTimers = [];
     const sandbox = {
         document: doc,
         extension,
         isIframe: false,
         currentPath: '/portal/meinklicknschick/meinepaketscheine',
         showToast: (msg, type, duration) => toasts.push({ msg, type, duration }),
+        setTimeout: (fn, delay) => {
+            const entry = { fn, delay, cleared: false };
+            scheduledTimers.push(entry);
+            return entry;
+        },
+        clearTimeout: (entry) => {
+            if (entry) entry.cleared = true;
+        },
         console
     };
 
@@ -403,6 +412,7 @@ function createHarness(options = {}) {
         sandbox,
         messages,
         toasts,
+        scheduledTimers,
         createCalls,
         get maxActiveCreates() { return maxActiveCreates; },
         setup: () => sandbox.setupEbayReporting(),
@@ -667,7 +677,17 @@ check('Bestätigen meldet sequentiell, aktualisiert Badges und zeigt Zusammenfas
 
     const firstStatus = findModalRow(h.doc, '01906066268541').querySelector('.sp-ebay-row-status');
     assert.ok(firstStatus.textContent.includes('✓ Gemeldet'));
-    assert.ok(h.toasts.some((toast) => toast.msg.includes('2 von 2')));
+    assert.strictEqual(modal.style.display, 'none', 'Batch-Modal schließt bei komplettem Erfolg');
+    assert.strictEqual(h.toasts.length, 0, 'Kein Toast statt Overlay');
+
+    const overlay = h.doc.getElementById('sp-ebay-result-overlay');
+    assert.ok(overlay, 'Erfolgs-Overlay muss erscheinen');
+    assert.ok(overlay.textContent.includes('✓ 2 von 2 erfolgreich an eBay gemeldet'));
+
+    const overlayTimer = h.scheduledTimers.find((t) => !t.cleared && t.delay === 2000);
+    assert.ok(overlayTimer, 'Overlay-Timer auf 2000 ms geplant');
+    overlayTimer.fn();
+    assert.strictEqual(h.doc.getElementById('sp-ebay-result-overlay'), null, 'Overlay verschwindet nach 2 Sekunden');
 });
 
 check('Doppelte Order-ID blockiert das Bestätigen', async () => {
