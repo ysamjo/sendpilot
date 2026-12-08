@@ -1866,6 +1866,7 @@
     // Cache der bereits an eBay gemeldeten Sendungen: trackingNumber -> reported-Eintrag
     let knsReportedIndex = null;
     let knsReportedRequested = false;
+    let knsResultOverlayTimer = null;
 
     function detectCarrierFromTracking(trackingNumber) {
         const value = String(trackingNumber == null ? '' : trackingNumber).trim();
@@ -2321,6 +2322,34 @@
                 color: #fff;
                 align-self: flex-start;
             }
+            #sp-ebay-result-overlay {
+                position: fixed;
+                inset: 0;
+                z-index: 1000000;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                background: rgba(15, 23, 42, 0.35);
+                pointer-events: none;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            }
+            #sp-ebay-result-overlay .sp-ebay-result-card {
+                background: #15803d;
+                color: #ffffff;
+                padding: 18px 28px;
+                border-radius: 12px;
+                box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+                font-size: 16px;
+                font-weight: 700;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                max-width: min(520px, 90vw);
+                text-align: center;
+            }
+            #sp-ebay-result-overlay .sp-ebay-result-card[data-kind="warn"] {
+                background: #b45309;
+            }
         `;
         document.head.appendChild(style);
     }
@@ -2769,11 +2798,41 @@
                 status.dataset.kind = success === selections.length ? 'success' : 'warn';
             }
             modal.dataset.reportingState = 'done';
-            showToast(summary, success === selections.length ? 'success' : 'warn');
             updateEbayModalFooter(modal);
+            if (success === selections.length) {
+                closeEbayBatchModal();
+            }
+            showEbayResultOverlay(summary, success === selections.length ? 'success' : 'warn', 2000);
         };
 
         return run();
+    }
+
+    function showEbayResultOverlay(message, kind = 'success', duration = 2000) {
+        if (knsResultOverlayTimer) {
+            clearTimeout(knsResultOverlayTimer);
+            knsResultOverlayTimer = null;
+        }
+        const existing = document.getElementById('sp-ebay-result-overlay');
+        if (existing) existing.remove();
+
+        ensureEbayReportingStyle();
+        const overlay = knsCreate('div', { id: 'sp-ebay-result-overlay' });
+        const prefix = kind === 'success' ? '✓' : '⚠';
+        const card = knsCreate('div', {
+            className: 'sp-ebay-result-card',
+            text: `${prefix} ${message}`
+        });
+        card.dataset.kind = kind;
+        overlay.appendChild(card);
+        if (document.body) {
+            document.body.appendChild(overlay);
+        }
+
+        knsResultOverlayTimer = setTimeout(() => {
+            overlay.remove();
+            knsResultOverlayTimer = null;
+        }, duration);
     }
 
     function closeEbayBatchModal() {
