@@ -243,7 +243,7 @@ const EBAY = (() => {
 
     /**
      * Liest Bestellungen. Zeitraum ist bei eBay auf 90 Tage begrenzt.
-     * filter = order.creationDate:[START..END]
+     * filter = creationdate:[START..END]
      */
     async function fetchOrders(options = {}) {
         const { config, accessToken } = await ensureAccessToken();
@@ -253,11 +253,11 @@ const EBAY = (() => {
 
         const from = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
         const params = new URLSearchParams({
-            filter: `order.creationDate:[${from}..]`,
+            filter: `creationdate:[${from}..]`,
             limit: String(limit)
         });
         if (options.unfulfilledOnly !== false) {
-            params.set('filter', `order.creationDate:[${from}..],order.orderFulfillmentStatus:{NOT_STARTED|IN_PROGRESS}`);
+            params.set('filter', `creationdate:[${from}..],orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}`);
         }
 
         const response = await fetch(`${env.apiHost}/sell/fulfillment/v1/order?${params.toString()}`, {

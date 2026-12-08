@@ -213,7 +213,8 @@ check('syncEbayOrders: unfulfilledOnly filtert NOT_STARTED|IN_PROGRESS', async (
     const orders = await sp.syncEbayOrders({ unfulfilledOnly: true, days: 30, limit: 50 });
     assert.strictEqual(calls.length, 1);
     const filter = new URL(calls[0]).searchParams.get('filter');
-    assert.ok(filter.includes('order.orderFulfillmentStatus:{NOT_STARTED|IN_PROGRESS}'), filter);
+    assert.ok(filter.includes('creationdate:['), filter);
+    assert.ok(filter.includes('orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}'), filter);
     assert.ok(!filter.includes('FULFILLED'), filter);
     assert.strictEqual(orders.length, 1);
 });
