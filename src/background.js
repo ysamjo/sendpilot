@@ -292,9 +292,9 @@ async function syncEbayOrders(options = {}) {
     const from = new Date(Date.now() - days * 86400000).toISOString();
     const params = new URLSearchParams({ limit: String(limit) });
     if (options.unfulfilledOnly === false) {
-        params.set('filter', `order.creationDate:[${from}..]`);
+        params.set('filter', `creationdate:[${from}..]`);
     } else {
-        params.set('filter', `order.creationDate:[${from}..],order.orderFulfillmentStatus:{NOT_STARTED|IN_PROGRESS}`);
+        params.set('filter', `creationdate:[${from}..],orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}`);
     }
 
     const response = await fetch(`${env.api}/sell/fulfillment/v1/order?${params.toString()}`, {
