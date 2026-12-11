@@ -2092,8 +2092,20 @@
             if (event && event.preventDefault) event.preventDefault();
             openEbayBatchModal(null);
         });
+        const printButton = knsCreate('button', {
+            id: 'sp-ebay-batch-print',
+            type: 'button',
+            className: 'sp-ebay-batch-print',
+            text: '🖨️ Alle neuen drucken',
+            title: 'Alle noch nicht an eBay gemeldeten Paketscheine dieser Seite in einem Druckdialog drucken'
+        });
+        printButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            void printNewEbayLabels();
+        });
         bar.appendChild(info);
         bar.appendChild(button);
+        bar.appendChild(printButton);
 
         const table = firstLink.closest('table');
         if (table && table.parentElement) {
@@ -2175,6 +2187,20 @@
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
+            }
+            #sp-ebay-batch-print {
+                background: #10b981;
+                color: #fff;
+                border: 0;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            #sp-ebay-batch-print:disabled {
+                background: #a7f3d0;
+                cursor: not-allowed;
             }
             .sp-ebay-row-btn {
                 margin-left: 6px;
@@ -2792,6 +2818,104 @@
                 annotateEbayRows();
             }
         });
+    }
+
+    // --- 12.6 FEATURE: Alle neuen Paketscheine drucken (Batch-Druck) ---
+
+    /**
+     * Auflistung auf "Meine Paketscheine" auf die noch neuen Paketscheine
+     * eingrenzen: "neu" = noch nicht an eBay gemeldet (gleiche Auswahl wie der
+     * eBay-Sammel-Dialog). Ohne geladenen Melde-Index zählen alle Zeilen der
+     * Seite als neu.
+     */
+    function selectNewEbayParcels(reportedIndex) {
+        const index = reportedIndex || knsReportedIndex;
+        return collectEbayParcels().filter((parcel) =>
+            !(index && index.has(parcel.trackingNumber))
+        );
+    }
+
+    /**
+     * Liefert den Melde-Index sobald er geladen ist. Lädt ihn bei Bedarf und
+     * gibt nach 3 s den aktuellen Stand zurück (kann null sein, wenn die
+     * Extension nicht erreichbar ist – dann druckt der Batch-Dialog alle Zeilen).
+     */
+    function getKnsReportedIndex() {
+        return new Promise((resolve) => {
+            if (knsReportedIndex) {
+                resolve(knsReportedIndex);
+                return;
+            }
+            if (!knsReportedRequested) loadEbayReportedBadges();
+            const started = Date.now();
+            const poll = () => {
+                if (knsReportedIndex) {
+                    resolve(knsReportedIndex);
+                    return;
+                }
+                if (Date.now() - started > 3000) {
+                    resolve(knsReportedIndex);
+                    return;
+                }
+                setTimeout(poll, 50);
+            };
+            poll();
+        });
+    }
+
+    /** PDF-URL eines Paketscheins aus dem openpdf-Link (mit Fallback auf showdata.aspx). */
+    function parcelPdfUrl(parcel) {
+        const link = parcel && parcel.link;
+        let href = '';
+        if (link && typeof link.getAttribute === 'function') {
+            href = link.getAttribute('href') || '';
+        }
+        if (href && href !== '#' && !/^javascript:/i.test(href)) return href;
+        return `../popups/showdata.aspx?type=pakete&dataid=${parcel && parcel.dataid ? parcel.dataid : ''}`;
+    }
+
+    /** Fügt mehrere (bereits zugeschnittene) Paketschein-PDFs zu einem Dokument zusammen. */
+    async function mergeLabelPdfs(pdfLib, processedBuffers) {
+        const outDoc = await pdfLib.PDFDocument.create();
+        for (const bytes of processedBuffers) {
+            const src = await pdfLib.PDFDocument.load(bytes);
+            for (const srcPage of src.getPages()) {
+                const embedded = await outDoc.embedPage(srcPage);
+                const page = outDoc.addPage([embedded.width, embedded.height]);
+                page.drawPage(embedded, { x: 0, y: 0 });
+            }
+        }
+        return await outDoc.save();
+    }
+
+    /**
+     * Druckt alle neuen Paketscheine der Seite in einem einzigen Druckdialog:
+     * PDFs laden, zuschneiden/zentrieren (A4) und zu einem Dokument zusammenführen.
+     */
+    async function printNewEbayLabels() {
+        const reportedIndex = await getKnsReportedIndex();
+        const parcels = selectNewEbayParcels(reportedIndex);
+        if (!parcels.length) {
+            showToast('Keine neuen Paketscheine auf dieser Seite (alle bereits gemeldet).', 'info', 4000);
+            return;
+        }
+
+        showToast(`🖨️ ${parcels.length} neue Paketscheine werden vorbereitet …`, 'info', 4000);
+
+        try {
+            const pdfLib = await loadPdfLib();
+            const processed = [];
+            for (const parcel of parcels) {
+                const raw = await fetchPdfBuffer(parcelPdfUrl(parcel));
+                processed.push(await processLabelPdf(raw, 'a4_centered'));
+            }
+            const mergedBytes = await mergeLabelPdfs(pdfLib, processed);
+            printPdfBlob(new Blob([mergedBytes], { type: 'application/pdf' }));
+            showToast('✓ Druckdialog für alle neuen Paketscheine gestartet!', 'success', 4000);
+        } catch (err) {
+            console.error('[KnS] Batch print error:', err);
+            showToast('Druckfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000);
+        }
     }
 
     function setupEbayReporting() {
