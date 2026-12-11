@@ -403,7 +403,11 @@ function createHarness(options = {}) {
         'this.setupEbayReporting = setupEbayReporting;\n' +
         'this.openEbayBatchModal = openEbayBatchModal;\n' +
         'this.confirmEbayReporting = confirmEbayReporting;\n' +
-        'this.collectEbayParcels = collectEbayParcels;\n',
+        'this.collectEbayParcels = collectEbayParcels;\n' +
+        'this.selectNewEbayParcels = selectNewEbayParcels;\n' +
+        'this.parcelPdfUrl = parcelPdfUrl;\n' +
+        'this.getKnsReportedIndex = getKnsReportedIndex;\n' +
+        'this.printNewEbayLabels = printNewEbayLabels;\n',
         sandbox
     );
 
@@ -718,6 +722,105 @@ check('Doppelte Order-ID blockiert das Bestätigen', async () => {
     assert.ok(modal.querySelector('.sp-ebay-batch-status').textContent.includes('mehrfach'));
 
     assert.strictEqual(h.createCalls.length, 0);
+});
+
+// --- Batch-Druck: Alle neuen Paketscheine -----------------------------------
+check('Sammel-Leiste zeigt den Druck-Knopf für alle neuen Paketscheine', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '135931' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '135932' }
+        ],
+        reported: [
+            { orderId: '10-12345', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const bar = h.doc.getElementById('sp-ebay-batch-bar');
+    assert.ok(bar, 'Sammel-Leiste muss existieren');
+    const printButton = h.doc.getElementById('sp-ebay-batch-print');
+    assert.ok(printButton, 'Druck-Knopf muss in der Sammel-Leiste existieren');
+    assert.ok(printButton.textContent.includes('Alle neuen drucken'));
+    assert.ok(printButton.title.includes('nicht an eBay gemeldeten'));
+});
+
+check('selectNewEbayParcels filtert bereits gemeldete Paketscheine heraus', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        reported: [
+            { orderId: '10-12345', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    // Melde-Index aus der Antwort ist geladen
+    const parcels = h.sandbox.selectNewEbayParcels();
+    assert.strictEqual(parcels.length, 1, 'Nur der ungemeldete Paketschein bleibt übrig');
+    assert.strictEqual(parcels[0].trackingNumber, '1234567890123456');
+    assert.strictEqual(parcels[0].dataid, '2');
+});
+
+check('selectNewEbayParcels ohne Melde-Index zählt alle Zeilen der Seite als neu', () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ]
+    });
+
+    assert.strictEqual(h.sandbox.selectNewEbayParcels(null).length, 2);
+    assert.strictEqual(h.sandbox.selectNewEbayParcels(undefined).length, 2);
+
+    const onlyFirst = new Map([['01906066268541', { orderId: 'A' }]]);
+    const filtered = h.sandbox.selectNewEbayParcels(onlyFirst);
+    assert.strictEqual(filtered.length, 1);
+    assert.strictEqual(filtered[0].trackingNumber, '1234567890123456');
+});
+
+check('parcelPdfUrl nutzt den openpdf-Href und fällt auf showdata.aspx zurück', () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '42' }]
+    });
+
+    const parcel = h.sandbox.collectEbayParcels()[0];
+    assert.ok(parcel.link, 'Paket-Zeile muss einen Link haben');
+
+    // href="#" (Standard der Test-Zeile) -> Fallback auf showdata.aspx
+    const fallback = h.sandbox.parcelPdfUrl(parcel);
+    assert.ok(fallback.includes('showdata.aspx'), 'Fallback zeigt auf showdata.aspx');
+    assert.ok(fallback.includes('dataid=42'), 'Fallback enthält die dataid');
+
+    // echter Href wird übernommen
+    parcel.link.setAttribute('href', '/portal/popups/showdata.aspx?type=pakete&dataid=99');
+    assert.ok(h.sandbox.parcelPdfUrl(parcel).includes('dataid=99'));
+});
+
+check('Druck-Knopf zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }
+        ],
+        reported: [
+            { orderId: '10-12345', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    h.doc.getElementById('sp-ebay-batch-print').click();
+    await wait(30);
+
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine neuen Paketscheine')),
+        'Toast muss auf fehlende neue Paketscheine hinweisen');
 });
 
 // ---------------------------------------------------------------------------

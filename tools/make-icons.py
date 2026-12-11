@@ -50,6 +50,7 @@ def letter_alpha(px, py, s, thickness):
     arc_r = (x_arc_end - x_arc) / 2
     arc_cy = s * 0.50
     arc_top = arc_cy - arc_r
+    arc_bot = arc_cy + arc_r
     bow_height = arc_top - y0
 
     # Vertikaler Balken
