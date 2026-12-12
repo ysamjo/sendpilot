@@ -305,7 +305,8 @@ function createHarness(options = {}) {
         reported = [],
         orders = [],
         fetchError = null,
-        createResponses = {}
+        createResponses = {},
+        printFormat = 'a4_centered'
     } = options;
 
     const doc = new FakeDocument();
@@ -313,6 +314,8 @@ function createHarness(options = {}) {
 
     const messages = [];
     const toasts = [];
+    const downloads = [];
+    const processedModes = [];
     const createCalls = [];
     let createCounter = 0;
     let activeCreates = 0;
@@ -390,6 +393,29 @@ function createHarness(options = {}) {
         clearTimeout: (entry) => {
             if (entry) entry.cleared = true;
         },
+        config: { printFormat },
+        Blob: class FakeBlob {
+            constructor(parts, options) {
+                this.parts = parts;
+                this.type = options && options.type;
+            }
+        },
+        loadPdfLib: async () => ({
+            PDFDocument: {
+                create: async () => ({
+                    embedPage: async (page) => ({ width: page.width, height: page.height }),
+                    addPage: () => ({ drawPage: () => {} }),
+                    save: async () => new Uint8Array([1, 2, 3])
+                }),
+                load: async () => ({ getPages: () => [{ width: 100, height: 200 }] })
+            }
+        }),
+        fetchPdfBuffer: async () => new Uint8Array([4]),
+        processLabelPdf: async (_bytes, mode) => {
+            processedModes.push(mode);
+            return new Uint8Array([5]);
+        },
+        downloadPdfBlob: (blob, filename) => downloads.push({ blob, filename }),
         console
     };
 
@@ -407,7 +433,8 @@ function createHarness(options = {}) {
         'this.selectNewEbayParcels = selectNewEbayParcels;\n' +
         'this.parcelPdfUrl = parcelPdfUrl;\n' +
         'this.getKnsReportedIndex = getKnsReportedIndex;\n' +
-        'this.printNewEbayLabels = printNewEbayLabels;\n',
+        'this.printNewEbayLabels = printNewEbayLabels;\n' +
+        'this.downloadNewEbayLabels = downloadNewEbayLabels;\n',
         sandbox
     );
 
@@ -416,6 +443,8 @@ function createHarness(options = {}) {
         sandbox,
         messages,
         toasts,
+        downloads,
+        processedModes,
         scheduledTimers,
         createCalls,
         get maxActiveCreates() { return maxActiveCreates; },
@@ -821,6 +850,76 @@ check('Druck-Knopf zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind',
 
     assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine neuen Paketscheine')),
         'Toast muss auf fehlende neue Paketscheine hinweisen');
+});
+
+check('Sammel-Leiste zeigt den Download-Knopf für alle neuen Paketscheine', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '135931' }]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const button = h.doc.getElementById('sp-ebay-batch-download');
+    assert.ok(button, 'Download-Knopf muss in der Sammel-Leiste existieren');
+    assert.ok(button.textContent.includes('Alle neuen herunterladen'));
+    assert.ok(button.title.includes('A6-Thermo'));
+});
+
+check('Download-Knopf zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        reported: [
+            { orderId: '10-12345', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    h.doc.getElementById('sp-ebay-batch-download').click();
+    await wait(30);
+
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine neuen Paketscheine')));
+    assert.strictEqual(h.downloads.length, 0, 'Kein Download ohne neue Paketscheine');
+});
+
+check('downloadNewEbayLabels fasst alle neuen Paketscheine in einem PDF zusammen', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        reported: [
+            { orderId: '10-12345', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    await h.sandbox.downloadNewEbayLabels();
+
+    assert.deepStrictEqual(h.processedModes, ['a4_centered'], 'Nur der neue Paketschein wird zugeschnitten');
+    assert.strictEqual(h.downloads.length, 1, 'Genau ein zusammengeführtes PDF wird gespeichert');
+    assert.strictEqual(h.downloads[0].filename, 'Paketscheine_alle_neu_A4.pdf');
+    assert.strictEqual(h.downloads[0].blob.type, 'application/pdf');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('gespeichert')));
+});
+
+check('downloadNewEbayLabels nutzt A6-Thermo, wenn es in den Einstellungen gewählt ist', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }],
+        printFormat: 'a6_label'
+    });
+
+    h.setup();
+    await wait(20);
+
+    await h.sandbox.downloadNewEbayLabels();
+
+    assert.deepStrictEqual(h.processedModes, ['a6_label']);
+    assert.strictEqual(h.downloads[0].filename, 'Paketscheine_alle_neu_A6.pdf');
 });
 
 // ---------------------------------------------------------------------------
