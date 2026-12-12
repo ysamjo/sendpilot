@@ -2104,9 +2104,21 @@
             if (event && event.preventDefault) event.preventDefault();
             void printNewEbayLabels();
         });
+        const downloadButton = knsCreate('button', {
+            id: 'sp-ebay-batch-download',
+            type: 'button',
+            className: 'sp-ebay-batch-download',
+            text: '⬇ Alle neuen herunterladen',
+            title: 'Alle noch nicht an eBay gemeldeten Paketscheine dieser Seite als ein PDF herunterladen (Format aus den Einstellungen: A4 zentriert oder A6-Thermo)'
+        });
+        downloadButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            void downloadNewEbayLabels();
+        });
         bar.appendChild(info);
         bar.appendChild(button);
         bar.appendChild(printButton);
+        bar.appendChild(downloadButton);
 
         const table = firstLink.closest('table');
         if (table && table.parentElement) {
@@ -2201,6 +2213,20 @@
             }
             #sp-ebay-batch-print:disabled {
                 background: #a7f3d0;
+                cursor: not-allowed;
+            }
+            #sp-ebay-batch-download {
+                background: #7c3aed;
+                color: #fff;
+                border: 0;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            #sp-ebay-batch-download:disabled {
+                background: #ddd6fe;
                 cursor: not-allowed;
             }
             .sp-ebay-row-btn {
@@ -2974,6 +3000,39 @@
         } catch (err) {
             console.error('[KnS] Batch print error:', err);
             showToast('Druckfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000);
+        }
+    }
+
+    /**
+     * Lädt alle neuen Paketscheine der Seite, schneidet sie im konfigurierten
+     * Format zu und speichert alle in einem einzigen PDF. Pendant zum
+     * Batch-Druck für Thermodrucker (A6) und zum Sammeln auf dem PC (A4).
+     */
+    async function downloadNewEbayLabels() {
+        const reportedIndex = await getKnsReportedIndex();
+        const parcels = selectNewEbayParcels(reportedIndex);
+        if (!parcels.length) {
+            showToast('Keine neuen Paketscheine auf dieser Seite (alle bereits gemeldet).', 'info', 4000);
+            return;
+        }
+
+        const mode = config && config.printFormat === 'a6_label' ? 'a6_label' : 'a4_centered';
+        const suffix = mode === 'a6_label' ? 'A6' : 'A4';
+        showToast(`⬇ ${parcels.length} neue Paketscheine werden als PDF (${suffix}) vorbereitet …`, 'info', 4000);
+
+        try {
+            const pdfLib = await loadPdfLib();
+            const processed = [];
+            for (const parcel of parcels) {
+                const raw = await fetchPdfBuffer(parcelPdfUrl(parcel));
+                processed.push(await processLabelPdf(raw, mode));
+            }
+            const mergedBytes = await mergeLabelPdfs(pdfLib, processed);
+            downloadPdfBlob(new Blob([mergedBytes], { type: 'application/pdf' }), `Paketscheine_alle_neu_${suffix}.pdf`);
+            showToast(`✓ ${parcels.length} Paketscheine als PDF (${suffix}) gespeichert!`, 'success', 4000);
+        } catch (err) {
+            console.error('[KnS] Batch download error:', err);
+            showToast('Downloadfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000);
         }
     }
 
