@@ -2104,6 +2104,17 @@
             if (event && event.preventDefault) event.preventDefault();
             void printNewEbayLabels();
         });
+        const printReportButton = knsCreate('button', {
+            id: 'sp-ebay-batch-print-report',
+            type: 'button',
+            className: 'sp-ebay-batch-print-report',
+            text: '🖨️+📦 Drucken & melden',
+            title: 'Alle neuen Paketscheine drucken und die gedruckten Sendungsnummern direkt im eBay-Melde-Dialog übernehmen'
+        });
+        printReportButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            void printAndReportNewEbayLabels();
+        });
         const downloadButton = knsCreate('button', {
             id: 'sp-ebay-batch-download',
             type: 'button',
@@ -2118,6 +2129,7 @@
         bar.appendChild(info);
         bar.appendChild(button);
         bar.appendChild(printButton);
+        bar.appendChild(printReportButton);
         bar.appendChild(downloadButton);
 
         const table = firstLink.closest('table');
@@ -2181,7 +2193,8 @@
             #sp-ebay-batch-bar {
                 display: flex;
                 align-items: center;
-                gap: 10px;
+                flex-wrap: wrap;
+                gap: 6px 10px;
                 margin: 6px 0 8px 0;
                 padding: 6px 10px;
                 background: #eff6ff;
@@ -2190,7 +2203,8 @@
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 font-size: 12px;
             }
-            #sp-ebay-batch-bar .sp-ebay-batch-info { font-weight: 700; color: #1e40af; }
+            #sp-ebay-batch-bar .sp-ebay-batch-info { font-weight: 700; color: #1e40af; flex: 0 0 auto; }
+            #sp-ebay-batch-bar button { flex: 0 0 auto; white-space: nowrap; }
             #sp-ebay-batch-open {
                 background: #2563eb;
                 color: #fff;
@@ -2214,6 +2228,16 @@
             #sp-ebay-batch-print:disabled {
                 background: #a7f3d0;
                 cursor: not-allowed;
+            }
+            #sp-ebay-batch-print-report {
+                background: #0f766e;
+                color: #fff;
+                border: 0;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
             }
             #sp-ebay-batch-download {
                 background: #7c3aed;
@@ -2271,6 +2295,7 @@
                 box-shadow: 0 20px 50px rgba(0,0,0,0.35);
                 width: min(920px, 94vw);
                 max-height: 90vh;
+                box-sizing: border-box;
                 display: flex;
                 flex-direction: column;
                 overflow: hidden;
@@ -2292,7 +2317,10 @@
             }
             #sp-ebay-batch-modal .sp-ebay-batch-body {
                 padding: 12px 16px;
+                flex: 1 1 auto;
+                min-height: 0;
                 overflow-y: auto;
+                overflow-x: hidden;
                 display: flex;
                 flex-direction: column;
                 gap: 8px;
@@ -2301,9 +2329,10 @@
             }
             #sp-ebay-batch-modal .sp-ebay-modal-row {
                 display: grid;
-                grid-template-columns: 22px minmax(150px, 1.1fr) 90px minmax(180px, 1.6fr) 90px;
+                grid-template-columns: 20px minmax(0, 1.1fr) 78px minmax(0, 1.6fr) 78px;
                 gap: 6px;
                 align-items: center;
+                min-width: 0;
                 padding: 8px;
                 border: 1px solid #e5e7eb;
                 border-radius: 6px;
@@ -2312,12 +2341,19 @@
             #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="exact"] { border-color: #86efac; }
             #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="ambiguous"],
             #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="fuzzy"] { border-color: #fcd34d; }
-            #sp-ebay-batch-modal .sp-ebay-row-info { display: flex; flex-direction: column; gap: 1px; }
-            #sp-ebay-batch-modal .sp-ebay-row-tracking { font-weight: 700; }
-            #sp-ebay-batch-modal .sp-ebay-row-recipient { color: #334155; }
-            #sp-ebay-batch-modal .sp-ebay-row-date { color: #94a3b8; font-size: 11px; }
-            #sp-ebay-batch-modal select { font-size: 11px; padding: 3px; border: 1px solid #cbd5e1; border-radius: 4px; }
-            #sp-ebay-batch-modal .sp-ebay-row-status { font-size: 11px; font-weight: 600; white-space: nowrap; }
+            #sp-ebay-batch-modal .sp-ebay-row-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow: hidden; }
+            #sp-ebay-batch-modal .sp-ebay-row-tracking { font-weight: 700; overflow-wrap: anywhere; }
+            #sp-ebay-batch-modal .sp-ebay-row-recipient { color: #334155; overflow-wrap: anywhere; }
+            #sp-ebay-batch-modal .sp-ebay-row-date { color: #94a3b8; font-size: 11px; overflow-wrap: anywhere; }
+            #sp-ebay-batch-modal select { font-size: 11px; padding: 3px; border: 1px solid #cbd5e1; border-radius: 4px; min-width: 0; max-width: 100%; }
+            #sp-ebay-batch-modal .sp-ebay-row-status {
+                font-size: 11px;
+                font-weight: 600;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
             #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="exact"],
             #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="success"] { color: #15803d; }
             #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="warn"] { color: #b45309; }
@@ -2325,6 +2361,8 @@
             #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="pending"] { color: #2563eb; }
             #sp-ebay-batch-modal .sp-ebay-order-preview {
                 grid-column: 2 / -1;
+                min-width: 0;
+                overflow-wrap: anywhere;
                 font-size: 11px;
                 color: #475569;
                 background: #fff;
@@ -2335,15 +2373,21 @@
             #sp-ebay-batch-modal .sp-ebay-batch-footer {
                 display: flex;
                 align-items: center;
-                gap: 8px;
+                flex-wrap: wrap;
+                gap: 6px 8px;
                 padding: 10px 16px;
                 border-top: 1px solid #e5e7eb;
             }
             #sp-ebay-batch-modal .sp-ebay-batch-status {
-                flex: 1;
+                flex: 1 1 160px;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
                 font-size: 11px;
                 color: #b45309;
             }
+            #sp-ebay-batch-modal .sp-ebay-batch-footer button { flex: 0 0 auto; white-space: nowrap; }
             #sp-ebay-batch-modal .sp-ebay-batch-cancel,
             #sp-ebay-batch-modal .sp-ebay-batch-confirm,
             #sp-ebay-batch-modal .sp-ebay-open-options {
@@ -2397,6 +2441,7 @@
                 align-items: center;
                 gap: 10px;
                 max-width: min(520px, 90vw);
+                overflow-wrap: anywhere;
                 text-align: center;
             }
             #sp-ebay-result-overlay .sp-ebay-result-card[data-kind="warn"] {
@@ -2457,12 +2502,22 @@
         return modal;
     }
 
-    function openEbayBatchModal(focusParcel) {
+    function openEbayBatchModal(focusParcel, printedTrackings) {
         ensureEbayReportingStyle();
         const modal = ensureEbayModal();
         modal.style.display = 'flex';
         modal.dataset.reportingState = '';
         modal.dataset.focusTracking = focusParcel ? focusParcel.trackingNumber : '';
+        modal.dataset.printedTrackings = Array.isArray(printedTrackings) && printedTrackings.length
+            ? JSON.stringify(printedTrackings) : '';
+
+        const header = modal.querySelector('.sp-ebay-batch-header');
+        const heading = header ? header.querySelector('strong') : null;
+        if (heading) {
+            heading.textContent = modal.dataset.printedTrackings
+                ? '📦 Gedruckte Paketscheine an eBay melden'
+                : '📦 Offene Paketscheine an eBay melden';
+        }
 
         const body = modal.querySelector('.sp-ebay-batch-body');
         const status = modal.querySelector('.sp-ebay-batch-status');
@@ -2484,11 +2539,16 @@
             type: 'SENDPILOT_EBAY_GET_OPEN_ORDERS',
             options: { days: 30, limit: 50 }
         }).then((response) => {
-            renderEbayBatchModal(modal, response, modal.dataset.focusTracking || '');
+            renderEbayBatchModal(
+                modal,
+                response,
+                modal.dataset.focusTracking || '',
+                modal.dataset.printedTrackings || ''
+            );
         });
     }
 
-    function renderEbayBatchModal(modal, response, focusTracking) {
+    function renderEbayBatchModal(modal, response, focusTracking, printedTrackingsJson) {
         const body = modal.querySelector('.sp-ebay-batch-body');
         if (!body) return;
         body.textContent = '';
@@ -2540,7 +2600,18 @@
             body.appendChild(settings);
         }
 
+        let printedSet = null;
+        if (printedTrackingsJson) {
+            try {
+                const list = JSON.parse(printedTrackingsJson);
+                if (Array.isArray(list) && list.length) printedSet = new Set(list);
+            } catch (e) {
+                printedSet = null;
+            }
+        }
+
         const parcels = collectEbayParcels().filter((parcel) => {
+            if (printedSet && !printedSet.has(parcel.trackingNumber)) return false;
             if (focusTracking) return parcel.trackingNumber === focusTracking;
             return !(knsReportedIndex && knsReportedIndex.has(parcel.trackingNumber));
         });
@@ -2550,7 +2621,9 @@
                 className: 'sp-ebay-empty',
                 text: focusTracking
                     ? 'Kein offener Paketschein für diese Zeile gefunden.'
-                    : 'Alle Paketscheine dieser Seite sind bereits an eBay gemeldet.'
+                    : printedSet
+                        ? 'Die gedruckten Paketscheine sind bereits an eBay gemeldet.'
+                        : 'Alle Paketscheine dieser Seite sind bereits an eBay gemeldet.'
             }));
             const confirm = modal.querySelector('.sp-ebay-batch-confirm');
             if (confirm) {
@@ -2647,7 +2720,8 @@
         const badge = confidenceBadge(match.confidence);
         const status = knsCreate('span', {
             className: 'sp-ebay-row-status',
-            text: badge.text
+            text: badge.text,
+            title: badge.text
         });
         status.dataset.kind = badge.kind;
 
@@ -2787,6 +2861,7 @@
         const status = rowElement.querySelector('.sp-ebay-row-status');
         if (!status) return;
         status.textContent = text;
+        status.title = text;
         status.dataset.kind = kind || '';
     }
 
@@ -2982,7 +3057,7 @@
         const parcels = selectNewEbayParcels(reportedIndex);
         if (!parcels.length) {
             showToast('Keine neuen Paketscheine auf dieser Seite (alle bereits gemeldet).', 'info', 4000);
-            return;
+            return [];
         }
 
         showToast(`🖨️ ${parcels.length} neue Paketscheine werden vorbereitet …`, 'info', 4000);
@@ -2997,10 +3072,22 @@
             const mergedBytes = await mergeLabelPdfs(pdfLib, processed);
             printPdfBlob(new Blob([mergedBytes], { type: 'application/pdf' }));
             showToast('✓ Druckdialog für alle neuen Paketscheine gestartet!', 'success', 4000);
+            return parcels;
         } catch (err) {
             console.error('[KnS] Batch print error:', err);
             showToast('Druckfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000);
+            return [];
         }
+    }
+
+    /**
+     * Druckt alle neuen Paketscheine und übergibt genau diese Sendungsnummern
+     * direkt an den eBay-Melde-Dialog – ohne erneutes Auswählen und Klicken.
+     */
+    async function printAndReportNewEbayLabels() {
+        const printed = await printNewEbayLabels();
+        if (!printed || !printed.length) return;
+        openEbayBatchModal(null, printed.map((parcel) => parcel.trackingNumber));
     }
 
     /**
