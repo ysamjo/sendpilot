@@ -315,6 +315,7 @@ function createHarness(options = {}) {
     const messages = [];
     const toasts = [];
     const downloads = [];
+    const printedBlobs = [];
     const processedModes = [];
     const createCalls = [];
     let createCounter = 0;
@@ -416,6 +417,7 @@ function createHarness(options = {}) {
             return new Uint8Array([5]);
         },
         downloadPdfBlob: (blob, filename) => downloads.push({ blob, filename }),
+        printPdfBlob: (blob) => printedBlobs.push(blob),
         console
     };
 
@@ -434,6 +436,7 @@ function createHarness(options = {}) {
         'this.parcelPdfUrl = parcelPdfUrl;\n' +
         'this.getKnsReportedIndex = getKnsReportedIndex;\n' +
         'this.printNewEbayLabels = printNewEbayLabels;\n' +
+        'this.printAndReportNewEbayLabels = printAndReportNewEbayLabels;\n' +
         'this.downloadNewEbayLabels = downloadNewEbayLabels;\n',
         sandbox
     );
@@ -444,6 +447,7 @@ function createHarness(options = {}) {
         messages,
         toasts,
         downloads,
+        printedBlobs,
         processedModes,
         scheduledTimers,
         createCalls,
@@ -920,6 +924,107 @@ check('downloadNewEbayLabels nutzt A6-Thermo, wenn es in den Einstellungen gewä
 
     assert.deepStrictEqual(h.processedModes, ['a6_label']);
     assert.strictEqual(h.downloads[0].filename, 'Paketscheine_alle_neu_A6.pdf');
+});
+
+// --- Drucken & melden in einem Flow ----------------------------------------
+
+check('Sammel-Leiste zeigt den kombinierten Drucken-und-melden-Knopf', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const button = h.doc.getElementById('sp-ebay-batch-print-report');
+    assert.ok(button, 'Kombi-Knopf muss in der Sammel-Leiste existieren');
+    assert.ok(button.textContent.includes('Drucken & melden'));
+    assert.ok(button.title.includes('gedruckten Sendungsnummern'));
+});
+
+check('Kombi-Knopf druckt und öffnet den Melde-Dialog nur mit den gedruckten Sendungen', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' },
+            { tracking: '12345678901', recipient: 'Niemand Anders', dataid: '3' }
+        ],
+        reported: [
+            { orderId: 'X', trackingNumber: '12345678901', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ],
+        orders: [
+            { orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Set', quantity: 1 },
+            { orderId: 'B', buyer: 'Andreas Stegmann', item: 'LEGO Figur', quantity: 1 }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.doc.getElementById('sp-ebay-batch-print-report').click();
+    await wait(40);
+
+    assert.strictEqual(h.printedBlobs.length, 1, 'Genau ein Druck-PDF wurde erzeugt');
+    const modal = h.doc.getElementById('sp-ebay-batch-modal');
+    assert.ok(modal, 'Melde-Dialog muss geöffnet sein');
+    assert.strictEqual(modal.style.display, 'flex');
+
+    const rows = h.doc.querySelectorAll('.sp-ebay-modal-row');
+    assert.strictEqual(rows.length, 2, 'Nur die zwei gedruckten, noch nicht gemeldeten Sendungen erscheinen');
+    assert.ok(findModalRow(h.doc, '01906066268541'));
+    assert.ok(findModalRow(h.doc, '1234567890123456'));
+    assert.strictEqual(findModalRow(h.doc, '12345678901'), null, 'Bereits gemeldete Sendung bleibt außen vor');
+
+    const heading = modal.querySelector('.sp-ebay-batch-header').querySelector('strong');
+    assert.ok(heading.textContent.includes('Gedruckte Paketscheine'));
+});
+
+check('openEbayBatchModal kann auf einzelne gedruckte Sendungen eingegrenzt werden', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.sandbox.openEbayBatchModal(null, ['1234567890123456']);
+    await wait(20);
+
+    const rows = h.doc.querySelectorAll('.sp-ebay-modal-row');
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0].dataset.tracking, '1234567890123456');
+});
+
+check('Kombi-Knopf druckt und öffnet nichts, wenn alle Sendungen gemeldet sind', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        reported: [
+            { orderId: 'X', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.doc.getElementById('sp-ebay-batch-print-report').click();
+    await wait(40);
+
+    assert.strictEqual(h.printedBlobs.length, 0);
+    assert.strictEqual(h.doc.getElementById('sp-ebay-batch-modal'), null);
+});
+
+check('Overflow-Schutz: Modal-Body schrumpft, Leiste und Footer umbrechen', () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+    h.setup();
+
+    const css = h.doc.getElementById('sp-ebay-reporting-style').textContent;
+    assert.ok(css.includes('flex-wrap: wrap'), 'Sammel-Leiste und Footer müssen umbrechen können');
+    assert.ok(css.includes('flex: 1 1 auto'), 'Modal-Body muss den verfügbaren Platz einnehmen');
+    assert.ok(css.includes('min-height: 0'), 'Modal-Body muss unter seine Inhaltshöhe schrumpfen können');
+    assert.ok(css.includes('overflow-x: hidden'), 'Breite Inhalte dürfen den Footer nicht verdrängen');
+    assert.ok(!css.includes('minmax(150px'), 'Feste Mindestbreiten erzeugen horizontalen Überlauf');
 });
 
 // ---------------------------------------------------------------------------

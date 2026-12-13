@@ -76,10 +76,13 @@ dort ist die Übergabe über die eBay-Seite bzw. die API der Weg.
 
 ### Sammel-Aktionen auf „Meine Paketscheine"
 
-Über der Tabelle erscheint eine Leiste mit drei Aktionen für die noch nicht an eBay gemeldeten Paketscheine:
-**Offene an eBay melden**, **Alle neuen drucken** (ein Druckdialog) und **Alle neuen herunterladen**
-(ein zusammengeführtes PDF `Paketscheine_alle_neu_A4.pdf` bzw. `_A6.pdf`). Der Download nutzt das in
-*Einstellungen → Klick-n-Schick PowerTools → Druckformat* gewählte Format – A4 zentriert oder A6-Thermo.
+Über der Tabelle erscheint eine Leiste mit vier Aktionen für die noch nicht an eBay gemeldeten Paketscheine:
+**Offene an eBay melden**, **Alle neuen drucken** (ein Druckdialog), **🖨️+📦 Drucken & melden**
+(druckt alle neuen und übergibt genau diese Sendungsnummern direkt an den Melde-Dialog – zwei Klicks weniger)
+und **Alle neuen herunterladen** (ein zusammengeführtes PDF `Paketscheine_alle_neu_A4.pdf` bzw. `_A6.pdf`).
+Der Download nutzt das in *Einstellungen → Klick-n-Schick PowerTools → Druckformat* gewählte Format –
+A4 zentriert oder A6-Thermo. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
+die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar bleibt.
 
 ## Installation (ladenentpackt)
 
