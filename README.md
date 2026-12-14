@@ -81,7 +81,10 @@ dort ist die Übergabe über die eBay-Seite bzw. die API der Weg.
 (druckt alle neuen und übergibt genau diese Sendungsnummern direkt an den Melde-Dialog – zwei Klicks weniger)
 und **Alle neuen herunterladen** (ein zusammengeführtes PDF `Paketscheine_alle_neu_A4.pdf` bzw. `_A6.pdf`).
 Der Download nutzt das in *Einstellungen → Klick-n-Schick PowerTools → Druckformat* gewählte Format –
-A4 zentriert oder A6-Thermo. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
+A4 zentriert oder A6-Thermo. **Alle neuen drucken** schließt ausdrücklich auch die Sendungen ein, die
+in derselben Sitzung gerade an eBay gemeldet wurden (Zeile zeigt dann ✓ eBay) – der Paketschein kann
+direkt nach dem Melden gedruckt werden. Download und Kombi-Knopf bleiben auf noch nicht gemeldete
+Sendungen begrenzt. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
 die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar bleibt.
 
 ## Installation (ladenentpackt)

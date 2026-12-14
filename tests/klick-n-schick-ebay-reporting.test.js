@@ -819,6 +819,66 @@ check('selectNewEbayParcels ohne Melde-Index zählt alle Zeilen der Seite als ne
     assert.strictEqual(filtered[0].trackingNumber, '1234567890123456');
 });
 
+check('selectNewEbayParcels schließt in dieser Sitzung gemeldete Sendungen auf Wunsch ein', () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ]
+    });
+
+    const index = new Map([['01906066268541', { orderId: 'A' }]]);
+    h.sandbox.markEbayReported('01906066268541', { orderId: 'A' });
+
+    assert.strictEqual(h.sandbox.selectNewEbayParcels(index).length, 1);
+    const included = h.sandbox.selectNewEbayParcels(index, true);
+    assert.strictEqual(included.length, 2);
+    assert.ok(included.some((parcel) => parcel.trackingNumber === '01906066268541'));
+});
+
+check('Druck-Knopf druckt auch frisch in dieser Sitzung gemeldete Paketscheine', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        reported: [
+            { orderId: 'A', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: Date.now() },
+            { orderId: 'B', trackingNumber: '1234567890123456', carrier: 'DPD', reportedAt: Date.now() }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.sandbox.markEbayReported('01906066268541', { orderId: 'A' });
+    h.sandbox.markEbayReported('1234567890123456', { orderId: 'B' });
+
+    h.doc.getElementById('sp-ebay-batch-print').click();
+    await wait(30);
+
+    assert.strictEqual(h.printedBlobs.length, 1, 'Druckdialog trotz ✓ eBay gestartet');
+    assert.strictEqual(h.processedModes.length, 2, 'Beide frisch gemeldeten Scheine sind im PDF');
+});
+
+check('Kombi-Knopf meldet frisch gemeldete Sendungen nicht erneut', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        reported: [
+            { orderId: 'A', trackingNumber: '01906066268541', carrier: 'DPD', reportedAt: Date.now() }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    h.sandbox.markEbayReported('01906066268541', { orderId: 'A' });
+
+    h.doc.getElementById('sp-ebay-batch-print-report').click();
+    await wait(30);
+
+    assert.strictEqual(h.printedBlobs.length, 0);
+    assert.strictEqual(h.doc.getElementById('sp-ebay-batch-modal'), null);
+});
+
 check('parcelPdfUrl nutzt den openpdf-Href und fällt auf showdata.aspx zurück', () => {
     const h = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '42' }]
