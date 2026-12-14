@@ -2186,6 +2186,78 @@
         });
     }
 
+    /** Passt die Kopfzeile der Paketscheinliste an die neue Artikelspalte an. */
+    function insertEbayArticleHeader(table, width) {
+        if (!table || table.querySelector('th.sp-ebay-article-header')) return;
+        const previous = table.previousElementSibling;
+        let headerTable = previous && previous.matches && previous.matches('table.listheader')
+            ? previous : null;
+        if (!headerTable) {
+            const container = table.closest('.divgreyblock') || table.parentElement;
+            headerTable = container && container.querySelector
+                ? container.querySelector('table.listheader') : null;
+        }
+        if (!headerTable) return;
+        const firstRow = headerTable.querySelector('tr');
+        if (!firstRow) return;
+        const cells = firstRow.children || [];
+        const last = cells[cells.length - 1];
+        if (!last) return;
+        const headerCell = document.createElement('th');
+        headerCell.className = 'sp-ebay-article-header';
+        headerCell.textContent = 'Artikel (eBay)';
+        headerCell.style.width = width;
+        firstRow.insertBefore(headerCell, last);
+    }
+
+    /**
+     * Ergänzt die Paketscheinliste um eine Artikelspalte aus den gecachten
+     * eBay-Verkäufen. Die Zelle kommt direkt vor die PDF-Aktionsspalte, damit
+     * readCell(0..4) und die :last-child-Regeln unverändert bleiben.
+     */
+    function addEbayArticleColumn(orders) {
+        if (!Array.isArray(orders) || !orders.length) return;
+        const width = '12%';
+        const patchedTables = new Set();
+        collectEbayParcels().forEach((parcel) => {
+            const actionCell = parcel.link.closest('td');
+            if (!actionCell || !actionCell.parentElement) return;
+            const row = actionCell.parentElement;
+            if (row.querySelector('.sp-ebay-article-cell')) return;
+
+            const match = matchParcelToOrders(parcel, orders);
+            const order = match.order;
+            const article = order ? (order.item || '–') : '–';
+            const cell = document.createElement('td');
+            cell.className = 'sp-ebay-article-cell';
+            cell.style.width = width;
+            cell.dataset.confidence = match.confidence;
+            cell.textContent = order && order.orderId
+                ? `${article} · #${order.orderId}` : article;
+            cell.title = order
+                ? `Artikel: ${article}\nOrder-ID: ${order.orderId || '–'}\nZuordnung: ${confidenceBadge(match.confidence).text}`
+                : 'Kein eBay-Artikel zugeordnet';
+            row.insertBefore(cell, actionCell);
+
+            const table = actionCell.closest('table');
+            if (table && !patchedTables.has(table)) {
+                patchedTables.add(table);
+                insertEbayArticleHeader(table, width);
+            }
+        });
+    }
+
+    /** Liest die gecachten eBay-Verkäufe ohne frischen API-Call. */
+    function loadEbayArticleOrders() {
+        knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' })
+            .then((response) => {
+                if (response && response.ok && Array.isArray(response.orders)) {
+                    addEbayArticleColumn(response.orders);
+                }
+            })
+            .catch(() => {});
+    }
+
     function ensureEbayReportingStyle() {
         if (document.getElementById('sp-ebay-reporting-style')) return;
         if (!document.head) return;
@@ -2281,6 +2353,16 @@
                 font-weight: 700;
                 vertical-align: middle;
             }
+            .sp-ebay-article-cell, .sp-ebay-article-header {
+                max-inline-size: 12%;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                color: #475569;
+                font-size: 11px;
+                text-align: start;
+            }
+            .sp-ebay-article-cell[data-confidence="none"] { color: #94a3b8; }
             #sp-ebay-batch-modal {
                 position: fixed;
                 inset: 0;
@@ -3141,6 +3223,7 @@
         ensureEbayBatchBar();
         annotateEbayRows();
         loadEbayReportedBadges();
+        loadEbayArticleOrders();
     }
 
     // --- 13. FEATURE: Vom Warenkorb automatisch zur Kasse weiterleiten ---

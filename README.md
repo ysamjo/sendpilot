@@ -87,6 +87,12 @@ direkt nach dem Melden gedruckt werden. Download und Kombi-Knopf bleiben auf noc
 Sendungen begrenzt. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
 die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar bleibt.
 
+Die Tabelle wird außerdem um eine Spalte **Artikel (eBay)** ergänzt. SendPilot liest dafür die
+gecachten Verkäufe aus *eBay-Import über die API* und von der eBay-Seite (kein zusätzlicher API-Call
+beim Seitenaufruf) und ordnet sie über den Empfängernamen zu. Die Zelle steht direkt vor der
+PDF-Aktionsspalte – Sendungsnummer, Datum, Absender, Empfänger und Gewicht bleiben an ihrer alten
+Position. Ohne Treffer erscheint „–", bei mehrdeutigen Namen „⚠ Prüfen" im Tooltip.
+
 ## Installation (ladenentpackt)
 
 1. `chrome://extensions` → **Entwicklermodus** aktivieren.

@@ -334,6 +334,10 @@ function createHarness(options = {}) {
                     setTimeout(() => respond({ ok: true, reported, scopeInfo: { hasWriteScope: true } }), 0);
                     return;
                 }
+                if (message.type === 'SENDPILOT_EBAY_GET_CACHED_ORDERS') {
+                    setTimeout(() => respond({ ok: true, orders }), 0);
+                    return;
+                }
                 if (message.type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS') {
                     if (fetchError) {
                         setTimeout(() => respond(fetchError), 0);
@@ -432,6 +436,8 @@ function createHarness(options = {}) {
         'this.openEbayBatchModal = openEbayBatchModal;\n' +
         'this.confirmEbayReporting = confirmEbayReporting;\n' +
         'this.collectEbayParcels = collectEbayParcels;\n' +
+        'this.readParcelFromRow = readParcelFromRow;\n' +
+        'this.addEbayArticleColumn = addEbayArticleColumn;\n' +
         'this.selectNewEbayParcels = selectNewEbayParcels;\n' +
         'this.parcelPdfUrl = parcelPdfUrl;\n' +
         'this.getKnsReportedIndex = getKnsReportedIndex;\n' +
@@ -1086,6 +1092,94 @@ check('Overflow-Schutz: Modal-Body schrumpft, Leiste und Footer umbrechen', () =
     assert.ok(css.includes('min-height: 0'), 'Modal-Body muss unter seine Inhaltshöhe schrumpfen können');
     assert.ok(css.includes('overflow-x: hidden'), 'Breite Inhalte dürfen den Footer nicht verdrängen');
     assert.ok(!css.includes('minmax(150px'), 'Feste Mindestbreiten erzeugen horizontalen Überlauf');
+});
+
+// --- Artikelspalte in der Paketscheinliste ----------------------------------
+
+check('Paketscheinliste zeigt den verkauften eBay-Artikel aus dem Import', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        orders: [
+            { orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set 12345', quantity: 2 },
+            { orderId: '10-2', buyer: 'Andreas Stegmann', item: 'LEGO Figur', quantity: 1 }
+        ]
+    });
+
+    h.setup();
+    await wait(30);
+
+    const cells = h.doc.querySelectorAll('.sp-ebay-article-cell');
+    assert.strictEqual(cells.length, 2, 'Jede Zeile bekommt eine Artikelspalte');
+    assert.ok(cells[0].textContent.includes('LEGO Set 12345'));
+    assert.ok(cells[0].textContent.includes('10-1'));
+    assert.strictEqual(cells[0].dataset.confidence, 'exact');
+    assert.ok(cells[1].textContent.includes('LEGO Figur'));
+
+    const parcel = h.sandbox.collectEbayParcels()[0];
+    const parsed = h.sandbox.readParcelFromRow(parcel.row, parcel.link);
+    assert.strictEqual(parsed.trackingNumber, '01906066268541', 'Spaltenindizes bleiben stabil');
+    assert.strictEqual(parsed.recipient, 'Celina Knäbler');
+    assert.strictEqual(parsed.weight, '2,00');
+    const rowCells = parcel.row.children;
+    assert.ok(rowCells[rowCells.length - 1].querySelector('a.openpdf'), 'PDF-Zelle bleibt letzte Spalte');
+});
+
+check('Ohne gecachte eBay-Verkäufe erscheint keine Artikelspalte', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    h.setup();
+    await wait(30);
+
+    assert.strictEqual(h.doc.querySelectorAll('.sp-ebay-article-cell').length, 0);
+});
+
+check('Artikelspalte wird bei erneutem Laden nicht verdoppelt', () => {
+    const orders = [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }];
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    h.sandbox.addEbayArticleColumn(orders);
+    h.sandbox.addEbayArticleColumn(orders);
+
+    const cells = h.doc.querySelectorAll('.sp-ebay-article-cell');
+    assert.strictEqual(cells.length, 1);
+    assert.ok(cells[0].textContent.includes('LEGO Set'));
+});
+
+check('Artikelspalte ergänzt auch die Kopfzeile der Paketscheinliste', () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    const table = h.doc.body.children[0];
+    const container = h.doc.createElement('div');
+    container.className = 'divgreyblock';
+    const header = h.doc.createElement('table');
+    header.setAttribute('class', 'listheader');
+    const headerRow = h.doc.createElement('tr');
+    ['Sendung', 'Datum', 'Absender', 'Empfänger', 'Gewicht', 'PDF'].forEach((label) => {
+        const th = h.doc.createElement('th');
+        th.textContent = label;
+        headerRow.appendChild(th);
+    });
+    header.appendChild(headerRow);
+    container.appendChild(header);
+    container.appendChild(table);
+    h.doc.body.appendChild(container);
+
+    h.sandbox.addEbayArticleColumn([{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]);
+
+    const added = header.querySelector('th.sp-ebay-article-header');
+    assert.ok(added, 'Kopfzelle muss ergänzt werden');
+    assert.ok(added.textContent.includes('Artikel'));
+    const headerCells = headerRow.children;
+    assert.strictEqual(headerCells[headerCells.length - 1].textContent, 'PDF', 'PDF bleibt letzte Spalte');
 });
 
 // ---------------------------------------------------------------------------

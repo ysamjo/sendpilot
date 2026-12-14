@@ -620,6 +620,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return true;
     }
 
+    // Gecachte eBay-Verkäufe (API-Sync + von der eBay-Seite erfasst) für die Paketscheinliste.
+    // Kein API-Call – die Artikel sollen auch ohne Verbindung sichtbar bleiben.
+    if (message.type === 'SENDPILOT_EBAY_GET_CACHED_ORDERS') {
+        (async () => {
+            const store = await chrome.storage.local.get([EBAY_API.orders, EBAY_KEY]);
+            const apiOrders = Array.isArray(store[EBAY_API.orders]) ? store[EBAY_API.orders] : [];
+            const imported = Array.isArray(store[EBAY_KEY]) ? store[EBAY_KEY] : [];
+            const seen = new Set();
+            const orders = [...apiOrders, ...imported].filter((order) => {
+                if (!order || (!order.item && !order.buyer)) return false;
+                const key = order.orderId || [order.buyer, order.zip].join('|');
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+            sendResponse({ ok: true, orders });
+        })().catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
     if (message.type === 'SENDPILOT_EBAY_CREATE_FULFILLMENT') {
         createShippingFulfillment(message.params || message)
             .then((res) => sendResponse(res))
