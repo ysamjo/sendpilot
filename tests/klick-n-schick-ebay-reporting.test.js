@@ -437,6 +437,7 @@ function createHarness(options = {}) {
         'this.getKnsReportedIndex = getKnsReportedIndex;\n' +
         'this.printNewEbayLabels = printNewEbayLabels;\n' +
         'this.printAndReportNewEbayLabels = printAndReportNewEbayLabels;\n' +
+        'this.markEbayReported = markEbayReported;\n' +
         'this.downloadNewEbayLabels = downloadNewEbayLabels;\n',
         sandbox
     );
@@ -777,7 +778,7 @@ check('Sammel-Leiste zeigt den Druck-Knopf für alle neuen Paketscheine', async 
     const printButton = h.doc.getElementById('sp-ebay-batch-print');
     assert.ok(printButton, 'Druck-Knopf muss in der Sammel-Leiste existieren');
     assert.ok(printButton.textContent.includes('Alle neuen drucken'));
-    assert.ok(printButton.title.includes('nicht an eBay gemeldeten'));
+    assert.ok(printButton.title.includes('in dieser Sitzung gemeldeten'));
 });
 
 check('selectNewEbayParcels filtert bereits gemeldete Paketscheine heraus', async () => {
@@ -852,8 +853,8 @@ check('Druck-Knopf zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind',
     h.doc.getElementById('sp-ebay-batch-print').click();
     await wait(30);
 
-    assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine neuen Paketscheine')),
-        'Toast muss auf fehlende neue Paketscheine hinweisen');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine druckbaren Paketscheine')),
+        'Toast muss auf fehlende druckbare Paketscheine hinweisen');
 });
 
 check('Sammel-Leiste zeigt den Download-Knopf für alle neuen Paketscheine', async () => {

@@ -1866,6 +1866,8 @@
     // Cache der bereits an eBay gemeldeten Sendungen: trackingNumber -> reported-Eintrag
     let knsReportedIndex = null;
     let knsReportedRequested = false;
+    // In dieser Seite/Sitzung frisch gemeldete Sendungen – dürfen direkt danach noch gedruckt werden
+    const knsSessionReported = new Set();
     let knsResultOverlayTimer = null;
 
     function detectCarrierFromTracking(trackingNumber) {
@@ -2098,11 +2100,11 @@
             type: 'button',
             className: 'sp-ebay-batch-print',
             text: '🖨️ Alle neuen drucken',
-            title: 'Alle noch nicht an eBay gemeldeten Paketscheine dieser Seite in einem Druckdialog drucken'
+            title: 'Alle noch nicht gemeldeten sowie in dieser Sitzung gemeldeten Paketscheine dieser Seite in einem Druckdialog drucken'
         });
         printButton.addEventListener('click', (event) => {
             if (event && event.preventDefault) event.preventDefault();
-            void printNewEbayLabels();
+            void printNewEbayLabels(true);
         });
         const printReportButton = knsCreate('button', {
             id: 'sp-ebay-batch-print-report',
@@ -2869,6 +2871,7 @@
         if (!trackingNumber) return;
         if (!knsReportedIndex) knsReportedIndex = new Map();
         knsReportedIndex.set(trackingNumber, info);
+        knsSessionReported.add(trackingNumber);
         annotateEbayRows();
     }
 
@@ -2985,13 +2988,16 @@
     /**
      * Auflistung auf "Meine Paketscheine" auf die noch neuen Paketscheine
      * eingrenzen: "neu" = noch nicht an eBay gemeldet (gleiche Auswahl wie der
-     * eBay-Sammel-Dialog). Ohne geladenen Melde-Index zählen alle Zeilen der
-     * Seite als neu.
+     * eBay-Sammel-Dialog). Mit includeSessionReported zählen zusätzlich die
+     * Sendungen als neu, die in dieser Sitzung gemeldet wurden – direkt danach
+     * soll der Paketschein noch gedruckt werden können. Ohne geladenen
+     * Melde-Index zählen alle Zeilen der Seite als neu.
      */
-    function selectNewEbayParcels(reportedIndex) {
+    function selectNewEbayParcels(reportedIndex, includeSessionReported = false) {
         const index = reportedIndex || knsReportedIndex;
         return collectEbayParcels().filter((parcel) =>
             !(index && index.has(parcel.trackingNumber))
+            || (includeSessionReported && knsSessionReported.has(parcel.trackingNumber))
         );
     }
 
@@ -3052,11 +3058,11 @@
      * Druckt alle neuen Paketscheine der Seite in einem einzigen Druckdialog:
      * PDFs laden, zuschneiden/zentrieren (A4) und zu einem Dokument zusammenführen.
      */
-    async function printNewEbayLabels() {
+    async function printNewEbayLabels(includeSessionReported = false) {
         const reportedIndex = await getKnsReportedIndex();
-        const parcels = selectNewEbayParcels(reportedIndex);
+        const parcels = selectNewEbayParcels(reportedIndex, includeSessionReported);
         if (!parcels.length) {
-            showToast('Keine neuen Paketscheine auf dieser Seite (alle bereits gemeldet).', 'info', 4000);
+            showToast('Keine druckbaren Paketscheine auf dieser Seite (alle bereits in früheren Sitzungen gemeldet).', 'info', 4000);
             return [];
         }
 
