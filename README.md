@@ -87,14 +87,20 @@ direkt nach dem Melden gedruckt werden. Download und Kombi-Knopf bleiben auf noc
 Sendungen begrenzt. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
 die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar bleibt.
 
-Die Tabelle wird außerdem um eine Spalte **Artikel (eBay)** ergänzt. SendPilot liest dafür die
-gecachten Verkäufe aus *eBay-Import über die API* und von der eBay-Seite (kein zusätzlicher API-Call
-beim Seitenaufruf) und ordnet sie über den Empfängernamen zu. Die Spalte steht am **Anfang** der
-Tabelle (vor der Paketnummer), ist etwas breiter und übernimmt im Kopfzeilen-Design exakt den
-Portal-Look. Die übrigen Spalten verteilen sich auf den Rest, die PDF-Aktionsspalte bleibt die letzte.
-Alle Texte in der Tabelle nutzen dieselbe Schriftgröße, und der Druck-Knopf ist nur noch ein
-Drucker-Icon (Tooltip + `aria-label` „Drucken"). Ohne Treffer erscheint „–", bei mehrdeutigen Namen
-„⚠ Prüfen" im Tooltip.
+Die Tabelle wird außerdem um zwei Spalten ergänzt:
+
+- **Artikel (eBay)** – am **Anfang** der Tabelle (vor der Paketnummer), etwas breiter, im
+  Kopfzeilen-Design des Portals. SendPilot liest dafür die gecachten Verkäufe aus *eBay-Import über
+  die API* und von der eBay-Seite (kein zusätzlicher API-Call beim Seitenaufruf) und ordnet sie über
+  den Empfängernamen zu. Der kleine **⟳-Knopf** in der Zelle holt die eBay-Titel frisch über die API
+  nach (für alle Zeilen der Seite) – auch dann, wenn noch kein Verkauf zugeordnet war.
+- **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
+  Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.
+
+Die **Absender-Spalte** wird ausgeblendet (immer derselbe Absender) und ihr Platz anderweitig
+verteilt. Die PDF-Aktionsspalte bleibt die letzte Spalte. Alle Texte in der Tabelle nutzen dieselbe
+Schriftgröße, und der Druck-Knopf ist nur noch ein Drucker-Icon (Tooltip + `aria-label` „Drucken").
+Ohne Treffer erscheint „–", bei mehrdeutigen Namen „⚠ Prüfen" im Tooltip.
 
 Das Melde-Protokoll (✓ eBay) ist tolerant gegen abweichend formatierte Sendungsnummern und
 Zeitstempel: Einträge mit ISO-Zeitstempel, Sekunden oder fehlendem Datum werden nicht mehr

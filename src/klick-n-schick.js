@@ -1698,14 +1698,17 @@
                         const N = firstCells.length;
                         if (N < 2) return;
 
-                        // Feste Spalten (z. B. eBay-Artikel) behalten ihre Breite,
-                        // der Rest verteilt sich auf den verbleibenden Platz.
-                        const fixedPcts = firstCells.slice(0, N - 1).map((c) => {
+                        // Feste Spalten (z. B. eBay-Artikel, eBay-Status) behalten ihre
+                        // Breite, ausgeblendete Spalten (Absender) bekommen 0 % und der
+                        // Rest verteilt sich auf den verbleibenden Platz.
+                        const forcedPcts = firstCells.slice(0, N - 1).map((c) => {
+                            if (c.classList && c.classList.contains('sp-ebay-sender-hidden')) return 0;
                             const value = Number.parseFloat(c.dataset && c.dataset.spWidthPct);
-                            return Number.isFinite(value) && value > 0 ? value : 0;
+                            return Number.isFinite(value) && value > 0 ? value : null;
                         });
-                        const fixedSum = fixedPcts.reduce((a, b) => a + b, 0);
-                        const flexibleRest = Math.max(30, restPct - fixedSum);
+                        const isForced = (index) => forcedPcts[index] !== null;
+                        const fixedSum = forcedPcts.reduce((a, b) => a + (b === null ? 0 : b), 0);
+                        const flexibleRest = Math.max(20, restPct - fixedSum);
 
                         let pcts = [];
                         if (tbl.dataset.spOrigWidthPct) {
@@ -1713,14 +1716,14 @@
                         }
                         const cacheValid = Array.isArray(pcts)
                             && pcts.length === N - 1
-                            && pcts.every((value, i) => (fixedPcts[i] > 0
+                            && pcts.every((value, i) => (isForced(i)
                                 ? value === -1
                                 : Number.isFinite(value) && value > 0));
                         if (!cacheValid) {
                             let allValid = true;
                             pcts = [];
                             for (let i = 0; i < N - 1; i++) {
-                                if (fixedPcts[i] > 0) {
+                                if (isForced(i)) {
                                     pcts.push(-1);
                                     continue;
                                 }
@@ -1741,7 +1744,7 @@
                         }
                         const S = pcts.reduce((a, b) => (b === -1 ? a : a + b), 0) || 1;
                         const scaledPcts = pcts.map((p, i) => (p === -1
-                            ? fixedPcts[i].toFixed(2) + '%'
+                            ? forcedPcts[i].toFixed(2) + '%'
                             : (flexibleRest * (p / S)).toFixed(2) + '%'));
                         const actionPctStr = actionPct.toFixed(2) + '%';
 
@@ -2117,8 +2120,9 @@
         if (row && row.children) {
             for (const child of row.children) {
                 if (!child || String(child.tagName || '').toUpperCase() !== 'TD') continue;
-                // Die eingefügte eBay-Artikelspalte darf die Spaltenindizes nicht verschieben.
-                if (child.classList && child.classList.contains('sp-ebay-article-cell')) continue;
+                // Die eingefügten eBay-Spalten dürfen die Spaltenindizes nicht verschieben.
+                if (child.classList && (child.classList.contains('sp-ebay-article-cell')
+                    || child.classList.contains('sp-ebay-status-cell'))) continue;
                 cells.push(child);
             }
         }
@@ -2219,69 +2223,157 @@
         return bar;
     }
 
-    function annotateEbayRows() {
-        collectEbayParcels().forEach((parcel) => {
-            // Button/Badge neben der Sendungsnummer (erste Inhaltszelle), nicht in der
-            // eBay-Artikelspalte und nicht in der PDF-Aktionsspalte.
-            const actionCell = parcel.link.closest('td');
-            let cell = null;
-            if (parcel.row && parcel.row.children) {
-                for (const child of parcel.row.children) {
-                    if (!child || String(child.tagName || '').toUpperCase() !== 'TD') continue;
-                    if (child.classList && child.classList.contains('sp-ebay-article-cell')) continue;
-                    if (child === actionCell) continue;
-                    cell = child;
-                    break;
-                }
-            }
-            if (!cell) cell = actionCell;
-            if (!cell) return;
-            const reported = knsReportedEntry(parcel.trackingNumber);
-            const existingBadge = cell.querySelector('.sp-ebay-reported-badge');
-            const existingButton = cell.querySelector('.sp-ebay-row-btn');
+    const EBAY_ARTICLE_WIDTH_PCT = '17';
+    const EBAY_STATUS_WIDTH_PCT = '12';
 
-            if (reported) {
-                if (existingButton) existingButton.remove();
-                const badge = existingBadge || knsCreate('span', { className: 'sp-ebay-reported-badge' });
-                badge.textContent = '✓ eBay';
-                badge.title = [
-                    'An eBay gemeldet',
-                    `Order-ID: ${reported.orderId || '–'}`,
-                    `Carrier: ${reported.carrier || '–'}`,
-                    reported.reportedAt ? `Datum: ${formatKnsDate(reported.reportedAt)}` : ''
-                ].filter(Boolean).join(' · ');
-                if (!existingBadge) cell.appendChild(badge);
-                return;
-            }
+    /** Zellen einer Zeile ohne die von SendPilot eingefügten Spalten. */
+    function knsDataCells(row) {
+        const cells = [];
+        if (!row || !row.children) return cells;
+        for (const child of row.children) {
+            if (!child || String(child.tagName || '').toUpperCase() !== 'TD') continue;
+            if (child.classList && (child.classList.contains('sp-ebay-article-cell')
+                || child.classList.contains('sp-ebay-status-cell'))) continue;
+            cells.push(child);
+        }
+        return cells;
+    }
 
-            if (existingBadge) existingBadge.remove();
-            if (!existingButton) {
-                const capturedRow = parcel.row;
-                const capturedLink = parcel.link;
-                const rowButton = knsCreate('button', {
-                    type: 'button',
-                    className: 'sp-ebay-row-btn',
-                    text: 'eBay',
-                    title: 'Diesen Paketschein an eBay melden'
-                });
-                rowButton.addEventListener('click', (event) => {
-                    if (event && event.preventDefault) event.preventDefault();
-                    if (event && event.stopPropagation) event.stopPropagation();
-                    openEbayBatchModal(readParcelFromRow(capturedRow, capturedLink));
-                });
-                cell.appendChild(rowButton);
-            }
+    function ebayTableContext() {
+        const firstLink = document.querySelector('a.openpdf[dataid]');
+        const table = firstLink && firstLink.closest ? firstLink.closest('table') : null;
+        if (!table) return null;
+        const container = table.closest('.divgreyblock') || table.parentElement;
+        let headerTable = table.previousElementSibling;
+        if (!(headerTable && headerTable.matches && headerTable.matches('table.listheader'))) {
+            headerTable = container && container.querySelector
+                ? container.querySelector('table.listheader') : null;
+        }
+        return { table, headerTable, container };
+    }
+
+    /** Spaltenbreiten neu verteilen lassen (nach Umbauten an den Zellen). */
+    function invalidateTableWidths(table) {
+        if (!table) return;
+        const container = table.closest('.divgreyblock') || table.parentElement;
+        const tables = [
+            table,
+            table.previousElementSibling,
+            container && container.querySelector ? container.querySelector('table.listheader') : null
+        ].filter(Boolean);
+        tables.forEach((tbl) => {
+            if (!tbl.dataset) return;
+            delete tbl.dataset.spWidthsApplied;
+            delete tbl.dataset.spOrigWidthPct;
         });
     }
 
-    const EBAY_ARTICLE_WIDTH_PCT = '17';
+    /**
+     * Blendet die Absender-Spalte aus: sie ist immer derselbe Absender und
+     * kostet nur Platz. Die Zellen bleiben im DOM (Indizes für readCell bleiben
+     * stabil) und werden per CSS ausgeblendet.
+     */
+    function hideSenderColumn() {
+        let changed = false;
+        const hide = (cells) => {
+            const cell = cells[2];
+            if (!cell || !cell.classList) return;
+            if (cell.classList.contains('sp-ebay-sender-hidden')) return;
+            cell.classList.add('sp-ebay-sender-hidden');
+            changed = true;
+        };
+        collectEbayParcels().forEach((parcel) => hide(knsDataCells(parcel.row)));
+        const ctx = ebayTableContext();
+        if (ctx && ctx.headerTable) {
+            const headerRow = ctx.headerTable.querySelector('tr');
+            if (headerRow) {
+                hide(Array.from(headerRow.children).filter((cell) => (cell.tagName === 'TD'
+                    || cell.tagName === 'TH')
+                    && !(cell.classList && (cell.classList.contains('sp-ebay-article-header')
+                        || cell.classList.contains('sp-ebay-status-header')))));
+            }
+        }
+        // Ohne Absender-Spalte muss sich der Rest neu verteilen.
+        if (changed && ctx) {
+            invalidateTableWidths(ctx.table);
+            if (typeof setupCopyTools === 'function') setupCopyTools();
+        }
+        return changed;
+    }
+
+    /**
+     * Status-Spalte "eBay-Status": zeigt ✓ Gemeldet (mit Datum) oder offen plus
+     * Melde-Knopf. Sie ersetzt das kleine Badge neben der Sendungsnummer.
+     */
+    function renderEbayStatusCell(parcel) {
+        const actionCell = parcel.link.closest('td');
+        if (!actionCell || !actionCell.parentElement) return;
+        const row = actionCell.parentElement;
+        let cell = row.querySelector('.sp-ebay-status-cell');
+        if (!cell) {
+            cell = document.createElement('td');
+            cell.className = 'sp-ebay-status-cell';
+            cell.dataset.spWidthPct = EBAY_STATUS_WIDTH_PCT;
+            row.insertBefore(cell, actionCell);
+        }
+
+        const reported = knsReportedEntry(parcel.trackingNumber);
+        cell.textContent = '';
+
+        if (reported) {
+            const status = knsCreate('span', {
+                className: 'sp-ebay-reported-badge',
+                text: '✓ Gemeldet'
+            });
+            status.title = [
+                'An eBay gemeldet',
+                reported.reportedAt ? `Datum: ${formatKnsDate(reported.reportedAt)}` : '',
+                `Order-ID: ${reported.orderId || '–'}`,
+                `Carrier: ${reported.carrier || '–'}`
+            ].filter(Boolean).join(' · ');
+            cell.appendChild(status);
+            return;
+        }
+
+        const open = knsCreate('span', {
+            className: 'sp-ebay-status-open',
+            text: 'offen'
+        });
+        open.title = 'Noch nicht an eBay gemeldet';
+        const capturedRow = parcel.row;
+        const capturedLink = parcel.link;
+        const rowButton = knsCreate('button', {
+            type: 'button',
+            className: 'sp-ebay-row-btn',
+            text: 'melden',
+            title: 'Diesen Paketschein an eBay melden'
+        });
+        rowButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            if (event && event.stopPropagation) event.stopPropagation();
+            openEbayBatchModal(readParcelFromRow(capturedRow, capturedLink));
+        });
+        cell.appendChild(open);
+        cell.appendChild(rowButton);
+    }
+
+    function annotateEbayRows() {
+        collectEbayParcels().forEach((parcel) => {
+            renderEbayStatusCell(parcel);
+            // Alte Badges/Buttons aus der Sendungsnummer-Zelle entfernen.
+            const firstCell = knsDataCells(parcel.row)[0];
+            if (!firstCell || !firstCell.querySelectorAll) return;
+            firstCell.querySelectorAll('.sp-ebay-reported-badge, .sp-ebay-row-btn')
+                .forEach((node) => node.remove());
+        });
+    }
 
     /**
      * Kopfzelle der Artikelspalte. Sie übernimmt Klassen und Inline-Styles einer
      * vorhandenen Kopfzelle, damit Hintergrund, Schrift und Höhe exakt dem
      * Portal-Header entsprechen – nur Inhalt und Ausrichtung werden gesetzt.
      */
-    function buildEbayArticleHeaderCell(template) {
+    function buildColumnHeaderCell(label, template, className, widthPct, titleText) {
         // Gleicher Zelltyp wie das Portal (td oder th), damit Tabellenlayout und
         // Portal-Styles unverändert greifen.
         const tag = template && template.tagName ? template.tagName : 'TH';
@@ -2293,12 +2385,31 @@
             const width = template.getAttribute('width');
             if (width) headerCell.setAttribute('width', width);
         }
-        headerCell.classList.add('sp-ebay-article-header');
-        headerCell.dataset.spWidthPct = EBAY_ARTICLE_WIDTH_PCT;
-        headerCell.style.width = `${EBAY_ARTICLE_WIDTH_PCT}%`;
-        headerCell.textContent = 'Artikel (eBay)';
-        headerCell.title = 'Verkaufter eBay-Artikel zum Paketschein';
+        headerCell.classList.add(className);
+        headerCell.dataset.spWidthPct = widthPct;
+        headerCell.style.width = `${widthPct}%`;
+        headerCell.textContent = label;
+        if (titleText) headerCell.title = titleText;
         return headerCell;
+    }
+
+    /** Kopfzelle der Status-Spalte, direkt vor der PDF-Aktionsspalte. */
+    function insertEbayStatusHeader() {
+        const ctx = ebayTableContext();
+        if (!ctx || !ctx.headerTable) return;
+        if (ctx.headerTable.querySelector('.sp-ebay-status-header')) return;
+        const firstRow = ctx.headerTable.querySelector('tr');
+        if (!firstRow) return;
+        const cells = Array.from(firstRow.children)
+            .filter((c) => c.tagName === 'TD' || c.tagName === 'TH');
+        const actionCell = cells[cells.length - 1] || null;
+        const template = cells[cells.length - 1] || cells[0] || null;
+        const headerCell = buildColumnHeaderCell(
+            'eBay-Status', template, 'sp-ebay-status-header', EBAY_STATUS_WIDTH_PCT,
+            'Ob dieser Paketschein bereits an eBay gemeldet wurde'
+        );
+        if (actionCell) firstRow.insertBefore(headerCell, actionCell);
+        else firstRow.appendChild(headerCell);
     }
 
     /** Zieht die Kopfzeile der Paketscheinliste um die neue Artikelspalte nach.
@@ -2320,7 +2431,10 @@
         const cells = Array.from(firstRow.children)
             .filter((c) => c.tagName === 'TD' || c.tagName === 'TH');
         const template = cells[0] || cells[cells.length - 1] || null;
-        const headerCell = buildEbayArticleHeaderCell(template);
+        const headerCell = buildColumnHeaderCell(
+            'Artikel (eBay)', template, 'sp-ebay-article-header', EBAY_ARTICLE_WIDTH_PCT,
+            'Verkaufter eBay-Artikel zum Paketschein'
+        );
         if (width) headerCell.style.width = width;
         const firstCell = firstRow.children && firstRow.children.length ? firstRow.children[0] : null;
         firstRow.insertBefore(headerCell, firstCell);
@@ -2331,6 +2445,75 @@
      * eBay-Verkäufen. Die Zelle kommt direkt vor die PDF-Aktionsspalte, damit
      * readCell(0..4) und die :last-child-Regeln unverändert bleiben.
      */
+    /**
+     * Füllt eine Artikelzelle: Titel (gekürzt) plus Knopf zum (Neu-)Laden der
+     * eBay-Titel. Der Knopf steht auch dann zur Verfügung, wenn noch kein
+     * Verkauf zugeordnet ist – dann holt er die Titel frisch über die API.
+     */
+    function renderEbayArticleCell(cell, match) {
+        const order = match.order;
+        const article = order ? (order.item || '–') : '–';
+        cell.dataset.confidence = match.confidence;
+        cell.textContent = '';
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'sp-ebay-article-title';
+        titleSpan.textContent = order && order.orderId
+            ? `${article} · #${order.orderId}` : article;
+        cell.appendChild(titleSpan);
+
+        const reloadButton = knsCreate('button', {
+            type: 'button',
+            className: 'sp-ebay-title-btn',
+            text: '⟳',
+            title: order
+                ? `eBay-Titel neu laden (aktuell: ${article})`
+                : 'eBay-Titel für diesen Paketschein laden'
+        });
+        reloadButton.setAttribute('aria-label', 'eBay-Titel laden');
+        reloadButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            if (event && event.stopPropagation) event.stopPropagation();
+            void refreshEbayArticleTitles();
+        });
+        cell.appendChild(reloadButton);
+
+        cell.title = order
+            ? `Artikel: ${article}\nOrder-ID: ${order.orderId || '–'}\nZuordnung: ${confidenceBadge(match.confidence).text}`
+            : 'Kein eBay-Artikel zugeordnet – ⟳ lädt die eBay-Titel neu';
+    }
+
+    /** Holt die eBay-Verkäufe frisch und schreibt die Titel in die Tabelle. */
+    function refreshEbayArticleTitles() {
+        showToast('eBay-Titel werden geladen …', 'info', 2500);
+        return knsSendMessage({ type: 'SENDPILOT_EBAY_SYNC', options: { days: 30, limit: 50 } })
+            .then((response) => {
+                if (!response || response.ok !== true) {
+                    const reason = (response && response.error) || 'unbekannter Fehler';
+                    showToast(`Titel konnten nicht geladen werden: ${reason}`, 'warn', 5000);
+                    return null;
+                }
+                return knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+            })
+            .then((response) => {
+                if (!response || !response.ok || !Array.isArray(response.orders)) return;
+                addEbayArticleColumn(response.orders);
+                const parcels = collectEbayParcels();
+                let matched = 0;
+                parcels.forEach((parcel) => {
+                    const cell = parcel.row.querySelector('.sp-ebay-article-cell');
+                    if (cell && cell.dataset.confidence && cell.dataset.confidence !== 'none') {
+                        matched += 1;
+                    }
+                });
+                showToast(`${matched} von ${parcels.length} Paketscheinen mit eBay-Titel`, 'success', 4000);
+            })
+            .catch((error) => {
+                const message = error && error.message ? error.message : String(error);
+                showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 5000);
+            });
+    }
+
     function addEbayArticleColumn(orders) {
         if (!Array.isArray(orders) || !orders.length) return;
         const width = `${EBAY_ARTICLE_WIDTH_PCT}%`;
@@ -2339,21 +2522,20 @@
             const actionCell = parcel.link.closest('td');
             if (!actionCell || !actionCell.parentElement) return;
             const row = actionCell.parentElement;
-            if (row.querySelector('.sp-ebay-article-cell')) return;
 
             const match = matchParcelToOrders(parcel, orders);
-            const order = match.order;
-            const article = order ? (order.item || '–') : '–';
-            const cell = document.createElement('td');
+            let cell = row.querySelector('.sp-ebay-article-cell');
+            if (cell) {
+                // Schon vorhanden: nur Inhalt aktualisieren (z. B. nach ⟳).
+                renderEbayArticleCell(cell, match);
+                return;
+            }
+
+            cell = document.createElement('td');
             cell.className = 'sp-ebay-article-cell';
             cell.style.width = width;
             cell.dataset.spWidthPct = EBAY_ARTICLE_WIDTH_PCT;
-            cell.dataset.confidence = match.confidence;
-            cell.textContent = order && order.orderId
-                ? `${article} · #${order.orderId}` : article;
-            cell.title = order
-                ? `Artikel: ${article}\nOrder-ID: ${order.orderId || '–'}\nZuordnung: ${confidenceBadge(match.confidence).text}`
-                : 'Kein eBay-Artikel zugeordnet';
+            renderEbayArticleCell(cell, match);
             // Artikel zuerst: die interessanteste Info steht ganz links.
             const firstRowCell = row.children && row.children.length ? row.children[0] : null;
             row.insertBefore(cell, firstRowCell);
@@ -2364,17 +2546,7 @@
                 insertEbayArticleHeader(table, width);
                 // Spaltenbreiten neu verteilen, damit die neue Spalte Platz bekommt
                 // und die Summe bei 100 % bleibt.
-                const container = table.closest('.divgreyblock') || table.parentElement;
-                const tables = [
-                    table,
-                    table.previousElementSibling,
-                    container && container.querySelector ? container.querySelector('table.listheader') : null
-                ].filter(Boolean);
-                tables.forEach((tbl) => {
-                    if (!tbl.dataset) return;
-                    delete tbl.dataset.spWidthsApplied;
-                    delete tbl.dataset.spOrigWidthPct;
-                });
+                invalidateTableWidths(table);
             }
         });
     }
@@ -2499,17 +2671,67 @@
             }
             .sp-ebay-article-cell {
                 overflow: hidden;
-                text-overflow: ellipsis;
                 white-space: nowrap;
                 color: #475569;
                 font-size: 12px !important;
                 text-align: start;
                 padding-inline: 6px;
             }
+            .sp-ebay-article-title {
+                display: inline-block;
+                vertical-align: middle;
+                max-inline-size: calc(100% - 26px);
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .sp-ebay-title-btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                inline-size: 18px;
+                block-size: 18px;
+                margin-inline-start: 2px;
+                padding: 0;
+                vertical-align: middle;
+                background: #eff6ff;
+                border: 1px solid #bfdbfe;
+                border-radius: 4px;
+                color: #1d4ed8;
+                font-size: 12px;
+                line-height: 1;
+                cursor: pointer;
+            }
+            .sp-ebay-title-btn:hover { background: #dbeafe; }
+            /* Status-Spalte */
+            .sp-ebay-status-cell {
+                white-space: nowrap;
+                overflow: hidden;
+                text-align: start;
+                padding-inline: 6px;
+                vertical-align: middle;
+            }
+            .sp-ebay-status-cell .sp-ebay-row-btn { margin-left: 0; }
+            .sp-ebay-status-open {
+                display: inline-flex;
+                align-items: center;
+                background: #fef3c7;
+                border: 1px solid #fcd34d;
+                color: #b45309;
+                border-radius: 4px;
+                padding: 1px 6px;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-align: middle;
+            }
+            /* Absender-Spalte ausblenden (immer derselbe Absender) */
+            .sp-ebay-sender-hidden { display: none !important; }
             .sp-ebay-article-cell[data-confidence="none"] { color: #94a3b8; }
             /* eBay-Kopfzelle exakt im Portal-Header-Look */
             table th.sp-ebay-article-header,
-            table td.sp-ebay-article-header {
+            table td.sp-ebay-article-header,
+            table th.sp-ebay-status-header,
+            table td.sp-ebay-status-header {
                 color: #ffffff !important;
                 font-size: 12px !important;
                 font-weight: 700 !important;
@@ -2520,7 +2742,9 @@
                 vertical-align: middle !important;
             }
             table th.sp-ebay-article-header a,
-            table td.sp-ebay-article-header a {
+            table td.sp-ebay-article-header a,
+            table th.sp-ebay-status-header a,
+            table td.sp-ebay-status-header a {
                 color: #ffffff !important;
                 text-decoration: none !important;
             }
@@ -3389,6 +3613,8 @@
 
         ensureEbayReportingStyle();
         ensureEbayBatchBar();
+        hideSenderColumn();
+        insertEbayStatusHeader();
         annotateEbayRows();
         loadEbayReportedBadges();
         loadEbayArticleOrders();

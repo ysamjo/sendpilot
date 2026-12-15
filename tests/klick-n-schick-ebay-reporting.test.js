@@ -345,6 +345,10 @@ function createHarness(options = {}) {
                     setTimeout(() => respond({ ok: true, orders }), 0);
                     return;
                 }
+                if (message.type === 'SENDPILOT_EBAY_SYNC') {
+                    setTimeout(() => respond({ ok: true, count: orders.length }), 0);
+                    return;
+                }
                 if (message.type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS') {
                     if (fetchError) {
                         setTimeout(() => respond(fetchError), 0);
@@ -460,6 +464,8 @@ function createHarness(options = {}) {
         sandbox,
         messages,
         toasts,
+        messages,
+        orders,
         downloads,
         printedBlobs,
         processedModes,
@@ -472,6 +478,15 @@ function createHarness(options = {}) {
                 const row = link.closest('tr');
                 return row && trackingCell(row).querySelector('span[title]').getAttribute('title') === tracking;
             }),
+        statusFor: (tracking) => {
+            const link = doc.querySelectorAll('a.openpdf[dataid]')
+                .find((candidate) => {
+                    const row = candidate.closest('tr');
+                    return row && trackingCell(row).querySelector('span[title]').getAttribute('title') === tracking;
+                });
+            const row = link ? link.closest('tr') : null;
+            return row ? row.querySelector('.sp-ebay-status-cell') : null;
+        },
         cellFor: (tracking) => {
             const link = doc.querySelectorAll('a.openpdf[dataid]')
                 .find((candidate) => {
@@ -606,13 +621,14 @@ check('Batch-Button erscheint und bereits gemeldete Zeile zeigt ✓ eBay', async
     assert.ok(batchButton, 'Sammel-Button muss existieren');
     assert.ok(batchButton.textContent.includes('Offene an eBay melden'));
 
-    const reportedCell = h.cellFor('01906066268541');
+    const reportedCell = h.statusFor('01906066268541');
     const badge = reportedCell.querySelector('.sp-ebay-reported-badge');
-    assert.ok(badge, 'Bereits gemeldete Zeile braucht ein Badge');
-    assert.strictEqual(badge.textContent, '✓ eBay');
+    assert.ok(badge, 'Bereits gemeldete Zeile braucht einen Status');
+    assert.strictEqual(badge.textContent, '✓ Gemeldet');
     assert.ok(badge.title.includes('10-12345'));
 
-    const openCell = h.cellFor('1234567890123456');
+    const openCell = h.statusFor('1234567890123456');
+    assert.ok(openCell.querySelector('.sp-ebay-status-open'), 'Offene Zeile zeigt Status "offen"');
     assert.ok(openCell.querySelector('.sp-ebay-row-btn'), 'Offene Zeile braucht eBay-Button');
     assert.strictEqual(openCell.querySelector('.sp-ebay-reported-badge'), null);
 });
@@ -718,10 +734,10 @@ check('Bestätigen meldet sequentiell, aktualisiert Badges und zeigt Zusammenfas
     assert.strictEqual(h.createCalls[1].orderId, 'B');
     assert.strictEqual(h.createCalls[0].pdfDataId, '1');
 
-    const firstBadge = h.cellFor('01906066268541').querySelector('.sp-ebay-reported-badge');
-    const secondBadge = h.cellFor('1234567890123456').querySelector('.sp-ebay-reported-badge');
-    assert.ok(firstBadge && firstBadge.textContent === '✓ eBay');
-    assert.ok(secondBadge && secondBadge.textContent === '✓ eBay');
+    const firstBadge = h.statusFor('01906066268541').querySelector('.sp-ebay-reported-badge');
+    const secondBadge = h.statusFor('1234567890123456').querySelector('.sp-ebay-reported-badge');
+    assert.ok(firstBadge && firstBadge.textContent === '✓ Gemeldet');
+    assert.ok(secondBadge && secondBadge.textContent === '✓ Gemeldet');
 
     const summary = modal.querySelector('.sp-ebay-batch-status');
     assert.ok(summary.textContent.includes('2 von 2 erfolgreich'));
@@ -1145,8 +1161,8 @@ check('Gemeldete Zeile behält ihr Badge trotz abweichender Schreibweise der Sen
     h.setup();
     await wait(20);
 
-    const cell = h.cellFor('01906066268541');
-    assert.ok(cell.querySelector('.sp-ebay-reported-badge'), 'Badge darf nicht verschwinden');
+    const cell = h.statusFor('01906066268541');
+    assert.ok(cell.querySelector('.sp-ebay-reported-badge'), 'Status darf nicht verschwinden');
     assert.strictEqual(cell.querySelector('.sp-ebay-row-btn'), null, 'Kein Melde-Knopf bei gemeldeter Zeile');
 });
 
@@ -1175,6 +1191,85 @@ check('Druck-Knopf ist ein Icon, Tabellentext hat eine einheitliche Schriftgrö�
     const block = knsSource.slice(anchor - 400, anchor + 400);
     assert.ok(block.includes('.sp-kns-pdf-header th *'), 'Kopfzeile wird mitgesetzt');
     assert.ok(block.includes('font-size: 12px !important'), 'einheitliche Schriftgröße 12px');
+});
+
+check('Absender-Spalte wird ausgeblendet, Status-Spalte steht vor den PDF-Aktionen', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const row = h.cellFor('01906066268541').closest('tr');
+    const hidden = row.querySelectorAll('.sp-ebay-sender-hidden');
+    assert.strictEqual(hidden.length, 1, 'genau eine Absender-Zelle wird ausgeblendet');
+    assert.ok(hidden[0].textContent.includes('Andreas Stegmann'), 'ausgeblendet wird die Absender-Spalte');
+
+    const statusCell = h.statusFor('01906066268541');
+    assert.ok(statusCell, 'Status-Zelle muss existieren');
+    const cells = Array.from(row.children);
+    assert.strictEqual(cells.indexOf(statusCell), cells.length - 2,
+        'Status-Spalte steht direkt vor der PDF-Aktionsspalte');
+    assert.ok(cells[cells.length - 1].querySelector('a.openpdf'), 'PDF-Aktionen bleiben letzte Spalte');
+});
+
+check('Status-Kopfzeile wird ergänzt', () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    const table = h.doc.body.children[0];
+    const container = h.doc.createElement('div');
+    container.className = 'divgreyblock';
+    const header = h.doc.createElement('table');
+    header.setAttribute('class', 'listheader');
+    const headerRow = h.doc.createElement('tr');
+    ['Sendung', 'Datum', 'Absender', 'Empfänger', 'Gewicht', 'PDF'].forEach((label) => {
+        const th = h.doc.createElement('th');
+        th.textContent = label;
+        headerRow.appendChild(th);
+    });
+    header.appendChild(headerRow);
+    container.appendChild(header);
+    container.appendChild(table);
+    h.doc.body.appendChild(container);
+
+    h.sandbox.insertEbayStatusHeader();
+    h.sandbox.insertEbayStatusHeader();
+
+    const added = header.querySelectorAll('.sp-ebay-status-header');
+    assert.strictEqual(added.length, 1, 'Status-Kopfzelle wird nur einmal ergänzt');
+    assert.ok(added[0].textContent.includes('eBay-Status'));
+    const headerCells = Array.from(headerRow.children);
+    assert.strictEqual(headerCells.indexOf(added[0]), headerCells.length - 2,
+        'Status-Kopf steht vor der Aktionsspalte');
+});
+
+check('Titel-Knopf in der Artikelzelle lädt die eBay-Titel nach', async () => {
+    const orders = [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }];
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        orders: []
+    });
+
+    h.setup();
+    await wait(20);
+
+    // Ohne gecachte Verkäufe fehlt die Spalte – Zelle manuell anlegen.
+    h.sandbox.addEbayArticleColumn([{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]);
+    const reloadButton = h.doc.querySelectorAll('.sp-ebay-title-btn')[0];
+    assert.ok(reloadButton, 'Artikelzelle braucht einen Titel-Knopf');
+
+    h.orders.push({ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Star Wars 75375 Millennium Falcon' });
+    reloadButton.click();
+    await wait(40);
+
+    const cell = h.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(cell.textContent.includes('LEGO Star Wars 75375 Millennium Falcon'),
+        'neuer eBay-Titel wird in die Zelle übernommen');
+    assert.ok(h.messages.some((message) => message.type === 'SENDPILOT_EBAY_SYNC'),
+        'Titel werden über die eBay-API nachgeladen');
 });
 
 check('Ohne gecachte eBay-Verkäufe erscheint keine Artikelspalte', async () => {
