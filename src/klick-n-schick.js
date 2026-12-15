@@ -2446,14 +2446,19 @@
      * readCell(0..4) und die :last-child-Regeln unverändert bleiben.
      */
     /**
-     * Füllt eine Artikelzelle: Titel (gekürzt) plus Knopf zum (Neu-)Laden der
-     * eBay-Titel. Der Knopf steht auch dann zur Verfügung, wenn noch kein
-     * Verkauf zugeordnet ist – dann holt er die Titel frisch über die API.
+     * Füllt eine Artikelzelle: Titel (gekürzt) und – nur solange kein Titel
+     * bekannt ist – ein ⟳-Knopf zum Nachladen der eBay-Titel. Der Titel kann
+     * auch aus dem Melde-Protokoll stammen (gemeldete Bestellungen sind nicht
+     * mehr "offen" und verschwinden sonst aus der Zuordnung).
      */
-    function renderEbayArticleCell(cell, match) {
+    function renderEbayArticleCell(cell, parcel, orders) {
+        const match = matchParcelToOrders(parcel, orders);
         const order = match.order;
-        const article = order ? (order.item || '–') : '–';
-        cell.dataset.confidence = match.confidence;
+        const reportedEntry = order ? null : knsReportedEntry(parcel.trackingNumber);
+        const reportedItem = reportedEntry && reportedEntry.item ? reportedEntry.item : '';
+        const article = order ? (order.item || '–') : (reportedItem || '–');
+        const source = order ? match.confidence : (reportedItem ? 'reported' : 'none');
+        cell.dataset.confidence = source;
         cell.textContent = '';
 
         const titleSpan = document.createElement('span');
@@ -2462,31 +2467,40 @@
             ? `${article} · #${order.orderId}` : article;
         cell.appendChild(titleSpan);
 
-        const reloadButton = knsCreate('button', {
-            type: 'button',
-            className: 'sp-ebay-title-btn',
-            text: '⟳',
-            title: order
-                ? `eBay-Titel neu laden (aktuell: ${article})`
-                : 'eBay-Titel für diesen Paketschein laden'
-        });
-        reloadButton.setAttribute('aria-label', 'eBay-Titel laden');
-        reloadButton.addEventListener('click', (event) => {
-            if (event && event.preventDefault) event.preventDefault();
-            if (event && event.stopPropagation) event.stopPropagation();
-            void refreshEbayArticleTitles();
-        });
-        cell.appendChild(reloadButton);
-
-        cell.title = order
-            ? `Artikel: ${article}\nOrder-ID: ${order.orderId || '–'}\nZuordnung: ${confidenceBadge(match.confidence).text}`
-            : 'Kein eBay-Artikel zugeordnet – ⟳ lädt die eBay-Titel neu';
+        if (!order && !reportedItem) {
+            const reloadButton = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ebay-title-btn',
+                text: '⟳',
+                title: 'eBay-Titel für diesen Paketschein laden'
+            });
+            reloadButton.setAttribute('aria-label', 'eBay-Titel laden');
+            reloadButton.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                void refreshEbayArticleTitles();
+            });
+            cell.appendChild(reloadButton);
+            cell.title = 'Kein eBay-Artikel zugeordnet – ⟳ lädt die eBay-Titel neu';
+        } else {
+            cell.title = order
+                ? `Artikel: ${article}\nOrder-ID: ${order.orderId || '–'}\nZuordnung: ${confidenceBadge(match.confidence).text}`
+                : `Artikel: ${article}\n(an eBay gemeldet)`;
+        }
     }
 
-    /** Holt die eBay-Verkäufe frisch und schreibt die Titel in die Tabelle. */
+    /**
+     * Holt die eBay-Verkäufe frisch und schreibt die Titel in die Tabelle.
+     * Wichtig: ALLE Bestellungen der letzten 90 Tage (unfulfilledOnly: false) –
+     * bereits gemeldete Bestellungen sind erfüllt und kämen sonst nicht mehr
+     * zurück, ihre Titel wären also unauffindbar.
+     */
     function refreshEbayArticleTitles() {
         showToast('eBay-Titel werden geladen …', 'info', 2500);
-        return knsSendMessage({ type: 'SENDPILOT_EBAY_SYNC', options: { days: 30, limit: 50 } })
+        return knsSendMessage({
+            type: 'SENDPILOT_EBAY_SYNC',
+            options: { unfulfilledOnly: false, days: 90, limit: 100 }
+        })
             .then((response) => {
                 if (!response || response.ok !== true) {
                     const reason = (response && response.error) || 'unbekannter Fehler';
@@ -2515,7 +2529,14 @@
     }
 
     function addEbayArticleColumn(orders) {
-        if (!Array.isArray(orders) || !orders.length) return;
+        // Spalte auch ohne gecachte Bestellungen aufbauen, solange das
+        // Melde-Protokoll Titel liefert (gemeldete Bestellungen sind nicht mehr offen).
+        const hasOrders = Array.isArray(orders) && orders.length > 0;
+        const hasReportedTitles = !hasOrders && collectEbayParcels().some((parcel) => {
+            const entry = knsReportedEntry(parcel.trackingNumber);
+            return Boolean(entry && entry.item);
+        });
+        if (!hasOrders && !hasReportedTitles) return;
         const width = `${EBAY_ARTICLE_WIDTH_PCT}%`;
         const patchedTables = new Set();
         collectEbayParcels().forEach((parcel) => {
@@ -2523,11 +2544,10 @@
             if (!actionCell || !actionCell.parentElement) return;
             const row = actionCell.parentElement;
 
-            const match = matchParcelToOrders(parcel, orders);
             let cell = row.querySelector('.sp-ebay-article-cell');
             if (cell) {
                 // Schon vorhanden: nur Inhalt aktualisieren (z. B. nach ⟳).
-                renderEbayArticleCell(cell, match);
+                renderEbayArticleCell(cell, parcel, orders);
                 return;
             }
 
@@ -2535,7 +2555,7 @@
             cell.className = 'sp-ebay-article-cell';
             cell.style.width = width;
             cell.dataset.spWidthPct = EBAY_ARTICLE_WIDTH_PCT;
-            renderEbayArticleCell(cell, match);
+            renderEbayArticleCell(cell, parcel, orders);
             // Artikel zuerst: die interessanteste Info steht ganz links.
             const firstRowCell = row.children && row.children.length ? row.children[0] : null;
             row.insertBefore(cell, firstRowCell);
@@ -3048,6 +3068,13 @@
         const reported = Array.isArray(response.reported) ? response.reported : [];
         const needsReauth = Boolean(response.scopeInfo && response.scopeInfo.needsReauth);
         modal.dataset.needsReauth = needsReauth ? 'true' : 'false';
+        // Order-ID -> Artikeltitel, damit der Titel beim Melden mit ins
+        // Protokoll kommt (gemeldete Bestellungen verschwinden aus "offen").
+        const itemMap = {};
+        orders.forEach((order) => {
+            if (order && order.orderId) itemMap[order.orderId] = order.item || '';
+        });
+        modal.dataset.spEbayItems = JSON.stringify(itemMap);
         if (Array.isArray(response.reported)) {
             // Zusammenführen statt ersetzen: eine Teilantwort darf bekannte
             // Meldungen nicht aus dem Badge-Zustand werfen.
@@ -3313,18 +3340,26 @@
     }
 
     function collectEbaySelections(modal) {
+        let itemMap = {};
+        try {
+            itemMap = JSON.parse(modal.dataset.spEbayItems || '{}') || {};
+        } catch (error) {
+            itemMap = {};
+        }
         const selections = [];
         modal.querySelectorAll('.sp-ebay-modal-row').forEach((rowElement) => {
             const check = rowElement.querySelector('.sp-ebay-row-check');
             if (!check || !check.checked) return;
             const carrierSelect = rowElement.querySelector('.sp-ebay-carrier-select');
             const orderSelect = rowElement.querySelector('.sp-ebay-order-select');
+            const orderId = orderSelect ? orderSelect.value : '';
             selections.push({
                 element: rowElement,
                 trackingNumber: rowElement.dataset.tracking || '',
                 dataid: rowElement.dataset.dataid || '',
                 carrier: carrierSelect ? carrierSelect.value : 'DPD',
-                orderId: orderSelect ? orderSelect.value : ''
+                orderId,
+                item: itemMap[orderId] || ''
             });
         });
         return selections;
@@ -3374,7 +3409,8 @@
                     orderId: selection.orderId,
                     trackingNumber: selection.trackingNumber,
                     shippingCarrierCode: selection.carrier,
-                    pdfDataId: selection.dataid
+                    pdfDataId: selection.dataid,
+                    item: selection.item
                 });
                 if (response && response.ok) {
                     success += 1;
@@ -3385,6 +3421,7 @@
                         carrier: response.carrier || selection.carrier,
                         fulfillmentId: response.fulfillmentId || '',
                         pdfDataId: selection.dataid,
+                        item: response.item || selection.item,
                         reportedAt: response.reportedAt || new Date().toISOString()
                     });
                 } else {

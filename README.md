@@ -92,8 +92,11 @@ Die Tabelle wird außerdem um zwei Spalten ergänzt:
 - **Artikel (eBay)** – am **Anfang** der Tabelle (vor der Paketnummer), etwas breiter, im
   Kopfzeilen-Design des Portals. SendPilot liest dafür die gecachten Verkäufe aus *eBay-Import über
   die API* und von der eBay-Seite (kein zusätzlicher API-Call beim Seitenaufruf) und ordnet sie über
-  den Empfängernamen zu. Der kleine **⟳-Knopf** in der Zelle holt die eBay-Titel frisch über die API
-  nach (für alle Zeilen der Seite) – auch dann, wenn noch kein Verkauf zugeordnet war.
+  den Empfängernamen zu. Steht kein Titel in der Zelle, holt der kleine **⟳-Knopf** die eBay-Titel
+  frisch über die API nach – bewusst über **alle** Bestellungen der letzten 90 Tage, denn bereits
+  gemeldete Bestellungen sind erfüllt und kämen sonst nicht mehr zurück. Bei vorhandenem Titel gibt
+  es keinen Knopf; der Titel bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll
+  geschrieben wird.
 - **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
   Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.
 

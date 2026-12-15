@@ -733,6 +733,9 @@ check('Bestätigen meldet sequentiell, aktualisiert Badges und zeigt Zusammenfas
     assert.strictEqual(h.createCalls[0].orderId, 'A');
     assert.strictEqual(h.createCalls[1].orderId, 'B');
     assert.strictEqual(h.createCalls[0].pdfDataId, '1');
+    assert.strictEqual(h.createCalls[0].item, 'LEGO Set',
+        'Artikeltitel wird beim Melden mit übergeben');
+    assert.strictEqual(h.createCalls[1].item, 'LEGO Figur');
 
     const firstBadge = h.statusFor('01906066268541').querySelector('.sp-ebay-reported-badge');
     const secondBadge = h.statusFor('1234567890123456').querySelector('.sp-ebay-reported-badge');
@@ -1246,30 +1249,68 @@ check('Status-Kopfzeile wird ergänzt', () => {
         'Status-Kopf steht vor der Aktionsspalte');
 });
 
-check('Titel-Knopf in der Artikelzelle lädt die eBay-Titel nach', async () => {
-    const orders = [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }];
-    const h = createHarness({
+check('Titel-Knopf nur ohne Titel, Titel kommen aus API oder Melde-Protokoll', async () => {
+    // 1) Titel aus dem Melde-Protokoll (gemeldete Bestellung, item gespeichert)
+    const hReported = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        reported: [{
+            orderId: '10-1',
+            trackingNumber: '01906066268541',
+            item: 'LEGO Star Wars 75375 Millennium Falcon',
+            reportedAt: Date.now()
+        }],
         orders: []
     });
-
-    h.setup();
+    hReported.setup();
     await wait(20);
+    // gemeldete Bestellung ist aus "offen" gefallen → Protokoll liefert den Titel
+    const reportedCell = hReported.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(reportedCell, 'Artikelspalte existiert');
+    assert.ok(reportedCell.textContent.includes('LEGO Star Wars 75375 Millennium Falcon'),
+        'Titel aus dem Melde-Protokoll wird angezeigt');
+    assert.strictEqual(reportedCell.querySelector('.sp-ebay-title-btn'), null,
+        'Bei vorhandenem Titel gibt es keinen Abruf-Knopf');
 
-    // Ohne gecachte Verkäufe fehlt die Spalte – Zelle manuell anlegen.
-    h.sandbox.addEbayArticleColumn([{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]);
-    const reloadButton = h.doc.querySelectorAll('.sp-ebay-title-btn')[0];
-    assert.ok(reloadButton, 'Artikelzelle braucht einen Titel-Knopf');
+    // 2) Titel per Match → kein Knopf
+    const hMatched = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        orders: [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]
+    });
+    hMatched.setup();
+    await wait(20);
+    const matchedCell = hMatched.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(matchedCell.textContent.includes('LEGO Set'));
+    assert.strictEqual(matchedCell.querySelector('.sp-ebay-title-btn'), null,
+        'Bei zugeordnetem Titel gibt es keinen Abruf-Knopf');
 
-    h.orders.push({ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Star Wars 75375 Millennium Falcon' });
+    // 3) Kein Titel → Knopf da, Klick lädt über die API nach (alle Bestellungen)
+    const hOpen = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Niemand Bekannt', dataid: '1' }],
+        orders: []
+    });
+    hOpen.setup();
+    await wait(20);
+    // Spalte existiert (gecachte Bestellungen vorhanden), aber kein Treffer für diese Zeile
+    hOpen.sandbox.addEbayArticleColumn([{ orderId: '10-x', buyer: 'Fremder Käufer', item: 'Anderes Set' }]);
+    const openCell = hOpen.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(openCell, 'Auch ohne Treffer gibt es eine Artikelzelle');
+    const reloadButton = openCell.querySelector('.sp-ebay-title-btn');
+    assert.ok(reloadButton, 'Ohne Titel braucht es den Abruf-Knopf');
+
+    hOpen.orders.push({ orderId: '10-9', buyer: 'Niemand Bekannt', item: 'LEGO Minecraft 21265' });
     reloadButton.click();
     await wait(40);
 
-    const cell = h.doc.querySelectorAll('.sp-ebay-article-cell')[0];
-    assert.ok(cell.textContent.includes('LEGO Star Wars 75375 Millennium Falcon'),
-        'neuer eBay-Titel wird in die Zelle übernommen');
-    assert.ok(h.messages.some((message) => message.type === 'SENDPILOT_EBAY_SYNC'),
-        'Titel werden über die eBay-API nachgeladen');
+    const updatedCell = hOpen.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(updatedCell.textContent.includes('LEGO Minecraft 21265'),
+        'Nachgeladener Titel erscheint in der Zelle');
+    assert.strictEqual(updatedCell.querySelector('.sp-ebay-title-btn'), null,
+        'Nach erfolgreichem Laden verschwindet der Knopf');
+    const syncCall = hOpen.messages.find((message) => message.type === 'SENDPILOT_EBAY_SYNC');
+    assert.ok(syncCall, 'Titel werden über die eBay-API nachgeladen');
+    assert.strictEqual(syncCall.options.unfulfilledOnly, false,
+        'Auch gemeldete (erfüllte) Bestellungen müssen durchsucht werden');
+    assert.strictEqual(syncCall.options.days, 90);
 });
 
 check('Ohne gecachte eBay-Verkäufe erscheint keine Artikelspalte', async () => {

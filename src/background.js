@@ -160,6 +160,11 @@ async function pushHistory(entry) {
 }
 
 const EBAY_LIMIT = 20;
+// Separater Cache mit ALLEN Bestellungen der letzten Tage (auch gemeldete) –
+// Quelle für die eBay-Titel in der Paketscheinliste. Die offenen Bestellungen
+// fürs Popup bleiben in EBAY_API.orders unangetastet.
+const EBAY_API_ORDERS_ALL_KEY = 'sendpilot.ebay.ordersAll';
+const EBAY_API_ORDERS_ALL_LIMIT = 200;
 
 const EBAY_API = {
     config: 'sendpilot.ebay.api',
@@ -309,6 +314,21 @@ async function syncEbayOrders(options = {}) {
         .map(mapEbayOrder)
         .filter((order) => order.orderId);
     await chrome.storage.local.set({ [EBAY_API.orders]: mapped.slice(0, EBAY_LIMIT) });
+
+    // Bei "alle Bestellungen" den Titel-Cache pflegen (gemeldete Bestellungen
+    // sind nicht mehr offen, ihre Titel aber weiterhin interessant).
+    if (options.unfulfilledOnly === false) {
+        const store = await chrome.storage.local.get(EBAY_API_ORDERS_ALL_KEY);
+        const previous = Array.isArray(store[EBAY_API_ORDERS_ALL_KEY])
+            ? store[EBAY_API_ORDERS_ALL_KEY] : [];
+        const merged = [...mapped];
+        previous.forEach((order) => {
+            if (order && order.orderId && !merged.some((item) => item.orderId === order.orderId)) {
+                merged.push(order);
+            }
+        });
+        await chrome.storage.local.set({ [EBAY_API_ORDERS_ALL_KEY]: merged.slice(0, EBAY_API_ORDERS_ALL_LIMIT) });
+    }
     return mapped;
 }
 
@@ -390,6 +410,7 @@ async function createShippingFulfillment(params = {}) {
     const trackingNumber = String(params.trackingNumber || '').trim();
     const shippingCarrierCode = String(params.shippingCarrierCode || '').trim();
     const pdfDataId = String(params.pdfDataId || '').trim();
+    const item = String(params.item || '').trim();
 
     if (!orderId || !trackingNumber || !shippingCarrierCode) {
         return {
@@ -500,6 +521,7 @@ async function createShippingFulfillment(params = {}) {
         carrier: shippingCarrierCode,
         fulfillmentId,
         pdfDataId,
+        item,
         reportedAt
     });
 
@@ -508,6 +530,7 @@ async function createShippingFulfillment(params = {}) {
         orderId,
         trackingNumber,
         carrier: shippingCarrierCode,
+        item,
         fulfillmentId,
         reportedAt
     };
@@ -653,11 +676,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     // Kein API-Call – die Artikel sollen auch ohne Verbindung sichtbar bleiben.
     if (message.type === 'SENDPILOT_EBAY_GET_CACHED_ORDERS') {
         (async () => {
-            const store = await chrome.storage.local.get([EBAY_API.orders, EBAY_KEY]);
+            const store = await chrome.storage.local.get([
+                EBAY_API.orders, EBAY_API_ORDERS_ALL_KEY, EBAY_KEY
+            ]);
             const apiOrders = Array.isArray(store[EBAY_API.orders]) ? store[EBAY_API.orders] : [];
+            const allOrders = Array.isArray(store[EBAY_API_ORDERS_ALL_KEY])
+                ? store[EBAY_API_ORDERS_ALL_KEY] : [];
             const imported = Array.isArray(store[EBAY_KEY]) ? store[EBAY_KEY] : [];
             const seen = new Set();
-            const orders = [...apiOrders, ...imported].filter((order) => {
+            const orders = [...apiOrders, ...allOrders, ...imported].filter((order) => {
                 if (!order || (!order.item && !order.buyer)) return false;
                 const key = order.orderId || [order.buyer, order.zip].join('|');
                 if (seen.has(key)) return false;

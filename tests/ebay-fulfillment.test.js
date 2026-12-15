@@ -99,7 +99,8 @@ function loadBackground({ storage, fetchMock = async () => jsonResponse({}) } = 
             ebayScopeInfo,
             EBAY_SCOPE,
             EBAY_READONLY_SCOPE,
-            EBAY_REPORTED_KEY
+            EBAY_REPORTED_KEY,
+            EBAY_API_ORDERS_ALL_KEY
         };`,
         context
     );
@@ -250,7 +251,8 @@ check('createShippingFulfillment: Erfolgsfall speichert Protokoll inkl. fulfillm
         orderId: 'O-1',
         trackingNumber: '00340434161094000000',
         shippingCarrierCode: 'DHL',
-        pdfDataId: 'PDF-1'
+        pdfDataId: 'PDF-1',
+        item: 'LEGO Star Wars 75375 Millennium Falcon'
     });
     assert.strictEqual(result.ok, true);
     assert.strictEqual(result.fulfillmentId, 'FUL-123');
@@ -265,6 +267,38 @@ check('createShippingFulfillment: Erfolgsfall speichert Protokoll inkl. fulfillm
     assert.strictEqual(reported[0].carrier, 'DHL');
     assert.strictEqual(reported[0].fulfillmentId, 'FUL-123');
     assert.strictEqual(reported[0].pdfDataId, 'PDF-1');
+    assert.strictEqual(reported[0].item, 'LEGO Star Wars 75375 Millennium Falcon',
+        'Artikeltitel wird mit ins Melde-Protokoll gespeichert');
+    assert.strictEqual(result.item, 'LEGO Star Wars 75375 Millennium Falcon');
+});
+
+const SP_KEYS = { all: 'sendpilot.ebay.ordersAll', open: 'sendpilot.ebay.orders' };
+
+check('createShippingFulfillment: syncEbayOrders (alle) pflegt den Titel-Cache', async () => {
+    const storage = createStorage({
+        [CONFIG_KEY]: baseConfig(),
+        [TOKENS_KEY]: writeTokens(),
+        [SP_KEYS.open]: [{ orderId: 'O-OPEN', buyer: 'Offen', item: 'Offen-Artikel' }],
+        [SP_KEYS.all]: [{ orderId: 'O-OLD', buyer: 'Alt', item: 'Alter Artikel' }]
+    });
+    const { sp } = loadBackground({
+        storage,
+        fetchMock: async () => jsonResponse({ orders: [
+            { orderId: 'O-1', creationDate: '2026-12-10', orderFulfillmentStatus: 'FULFILLED',
+              lineItems: [{ lineItemId: 'L1', title: 'LEGO Set', quantity: 1 }],
+              fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: 'Käufer A' } } }] }
+        ] })
+    });
+        
+    const orders = plain(await sp.syncEbayOrders({ unfulfilledOnly: false, days: 90, limit: 100 }));
+    assert.strictEqual(orders.length, 1);
+    const all = plain(JSON.parse(JSON.stringify(storage.data[SP_KEYS.all])));
+    assert.ok(all.some((order) => order.orderId === 'O-1' && order.item === 'LEGO Set'),
+        'neue Bestellung landet im Titel-Cache');
+    assert.ok(all.some((order) => order.orderId === 'O-OLD'),
+        'bestehende Titel bleiben erhalten');
+    assert.ok(!storage.data[SP_KEYS.open].some((order) => order.orderId === 'O-OLD'),
+        'der Offen-Cache fürs Popup bleibt unangetastet');
 });
 
 check('createShippingFulfillment: Duplikat (orderId) wird abgelehnt', async () => {
