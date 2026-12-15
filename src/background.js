@@ -314,12 +314,36 @@ async function syncEbayOrders(options = {}) {
 
 // --- Persistentes Protokoll gemeldeter Sendungen -----------------------
 
-/** Entfernt Einträge, die älter als die TTL sind. */
+/**
+ * Liest einen Meldezeitpunkt als Millisekunden. Ältere Builds und Tests haben
+ * ISO-Strings oder Sekunden abgelegt – solche Einträge dürfen nicht als
+ * "abgelaufen" gelten und stillschweigend gelöscht werden.
+ */
+function reportedTimestamp(value) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        return value < 1e12 ? value * 1000 : value;
+    }
+    if (typeof value === 'string' && value.trim()) {
+        const numeric = Number(value);
+        if (Number.isFinite(numeric) && numeric > 0) {
+            return numeric < 1e12 ? numeric * 1000 : numeric;
+        }
+        const parsed = Date.parse(value);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return null;
+}
+
+/** Entfernt Einträge, die nachweislich älter als die TTL sind. */
 function pruneReported(list, now = Date.now()) {
     if (!Array.isArray(list)) return [];
-    return list.filter((entry) => entry
-        && typeof entry.reportedAt === 'number'
-        && now - entry.reportedAt < EBAY_REPORTED_TTL);
+    return list.filter((entry) => {
+        if (!entry) return false;
+        const timestamp = reportedTimestamp(entry.reportedAt);
+        // Unklarer Zeitstempel: behalten, ein gemeldeter Paketschein soll sein ✓ nicht verlieren.
+        if (timestamp === null) return true;
+        return now - timestamp < EBAY_REPORTED_TTL;
+    });
 }
 
 /** Liest das Protokoll und entfernt dabei abgelaufene Einträge. */
@@ -336,10 +360,15 @@ async function getReported() {
 /** Hängt einen gemeldeten Versand an (prunt, begrenzt auf 500). */
 async function addReported(entry) {
     const list = await getReported();
-    list.unshift(entry);
+    const timestamp = reportedTimestamp(entry && entry.reportedAt);
+    const normalized = {
+        ...entry,
+        reportedAt: timestamp === null ? Date.now() : timestamp
+    };
+    list.unshift(normalized);
     const trimmed = list.slice(0, EBAY_REPORTED_LIMIT);
     await chrome.storage.local.set({ [EBAY_REPORTED_KEY]: trimmed });
-    return entry;
+    return normalized;
 }
 
 /** Sucht einen bereits gemeldeten Eintrag anhand orderId oder trackingNumber. */
@@ -464,7 +493,7 @@ async function createShippingFulfillment(params = {}) {
     }
     if (!fulfillmentId) fulfillmentId = data.fulfillmentId || '';
 
-    const reportedAt = Date.now();
+    const reportedAt = reportedTimestamp(Date.now()) || Date.now();
     await addReported({
         orderId,
         trackingNumber,

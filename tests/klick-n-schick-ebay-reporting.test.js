@@ -294,6 +294,13 @@ function appendParcelRow(doc, { tracking, date = '07.12.2026 08:26', sender = 'H
     return { table, tbody, tr, tds, actionCell, link };
 }
 
+/** Erste Inhaltszelle einer Zeile – ohne die eingefügte eBay-Artikelspalte. */
+function trackingCell(row) {
+    const cells = Array.from(row.children).filter((cell) => cell.tagName === 'TD'
+        && !(cell.classList && cell.classList.contains('sp-ebay-article-cell')));
+    return cells[0] || row.children[0];
+}
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
@@ -463,17 +470,17 @@ function createHarness(options = {}) {
         rowFor: (tracking) => doc.querySelectorAll('a.openpdf[dataid]')
             .find((link) => {
                 const row = link.closest('tr');
-                return row && row.children[0].querySelector('span[title]').getAttribute('title') === tracking;
+                return row && trackingCell(row).querySelector('span[title]').getAttribute('title') === tracking;
             }),
         cellFor: (tracking) => {
             const link = doc.querySelectorAll('a.openpdf[dataid]')
                 .find((candidate) => {
                     const row = candidate.closest('tr');
-                    return row && row.children[0].querySelector('span[title]').getAttribute('title') === tracking;
+                    return row && trackingCell(row).querySelector('span[title]').getAttribute('title') === tracking;
                 });
             if (!link) return null;
             const row = link.closest('tr');
-            return row ? row.querySelector('td') : null;
+            return row ? trackingCell(row) : null;
         }
     };
 }
@@ -1125,6 +1132,49 @@ check('Paketscheinliste zeigt den verkauften eBay-Artikel aus dem Import', async
     assert.strictEqual(parsed.weight, '2,00');
     const rowCells = parcel.row.children;
     assert.ok(rowCells[rowCells.length - 1].querySelector('a.openpdf'), 'PDF-Zelle bleibt letzte Spalte');
+});
+
+check('Gemeldete Zeile behält ihr Badge trotz abweichender Schreibweise der Sendungsnummer', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        reported: [
+            { orderId: '10-1', trackingNumber: ' 0190 6066 2685 41 ', carrier: 'DPD', reportedAt: '2026-12-06T09:00:00.000Z' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const cell = h.cellFor('01906066268541');
+    assert.ok(cell.querySelector('.sp-ebay-reported-badge'), 'Badge darf nicht verschwinden');
+    assert.strictEqual(cell.querySelector('.sp-ebay-row-btn'), null, 'Kein Melde-Knopf bei gemeldeter Zeile');
+});
+
+check('Artikelspalte steht am Zeilenanfang', () => {
+    const h = createHarness({
+        orders: [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }],
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    h.setup();
+    h.sandbox.addEbayArticleColumn([{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]);
+
+    const link = h.doc.querySelectorAll('a.openpdf[dataid]')[0];
+    const row = link.closest('tr');
+    assert.ok(row.children[0].classList.contains('sp-ebay-article-cell'), 'Artikelspalte ist die erste Zelle');
+    assert.ok(row.children[row.children.length - 1].querySelector('a.openpdf'), 'PDF-Zelle bleibt letzte Spalte');
+});
+
+check('Druck-Knopf ist ein Icon, Tabellentext hat eine einheitliche Schriftgröße', () => {
+    assert.ok(
+        knsSource.includes("printBtn.textContent = '\\u{1F5A8}\\uFE0F';"),
+        'Druck-Knopf zeigt nur noch ein Icon'
+    );
+    const anchor = knsSource.indexOf('.sp-kns-pdf-table td *,');
+    assert.ok(anchor > 0, 'Regel für Tabellentexte muss existieren');
+    const block = knsSource.slice(anchor - 400, anchor + 400);
+    assert.ok(block.includes('.sp-kns-pdf-header th *'), 'Kopfzeile wird mitgesetzt');
+    assert.ok(block.includes('font-size: 12px !important'), 'einheitliche Schriftgröße 12px');
 });
 
 check('Ohne gecachte eBay-Verkäufe erscheint keine Artikelspalte', async () => {

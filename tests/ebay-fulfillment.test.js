@@ -403,6 +403,34 @@ check('getReported: entfernt Einträge älter als 30 Tage', async () => {
     assert.strictEqual(persisted[0].orderId, 'FRESH');
 });
 
+check('getReported: behält frische Einträge mit ISO- oder Sekunden-Zeitstempel', async () => {
+    const now = Date.now();
+    const storage = createStorage({
+        [REPORTED_KEY]: [
+            { orderId: 'ISO', trackingNumber: 'T1', reportedAt: new Date(now - 86400000).toISOString() },
+            { orderId: 'SEC', trackingNumber: 'T2', reportedAt: Math.floor(now / 1000) },
+            { orderId: 'NONE', trackingNumber: 'T3' }
+        ]
+    });
+    const { sp } = loadBackground({ storage });
+    const reported = plain(await sp.getReported());
+    assert.deepStrictEqual(reported.map((entry) => entry.orderId), ['ISO', 'SEC', 'NONE'],
+        'Gemeldete Sendungen dürfen nicht wegen des Zeitstempel-Formats verschwinden');
+});
+
+check('addReported: normalisiert ISO-Zeitstempel auf Millisekunden', async () => {
+    const storage = createStorage({});
+    const { sp } = loadBackground({ storage });
+    await sp.addReported({
+        orderId: 'O-ISO',
+        trackingNumber: 'T-ISO',
+        reportedAt: '2026-12-07T10:00:00.000Z'
+    });
+    const entry = storage.data[REPORTED_KEY][0];
+    assert.strictEqual(typeof entry.reportedAt, 'number');
+    assert.strictEqual(entry.reportedAt, Date.parse('2026-12-07T10:00:00.000Z'));
+});
+
 check('addReported: begrenzt das Protokoll auf 500 Einträge', async () => {
     const list = Array.from({ length: 500 }, (_, i) => ({
         orderId: `O-${i}`,

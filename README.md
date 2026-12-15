@@ -89,9 +89,16 @@ die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar
 
 Die Tabelle wird außerdem um eine Spalte **Artikel (eBay)** ergänzt. SendPilot liest dafür die
 gecachten Verkäufe aus *eBay-Import über die API* und von der eBay-Seite (kein zusätzlicher API-Call
-beim Seitenaufruf) und ordnet sie über den Empfängernamen zu. Die Zelle steht direkt vor der
-PDF-Aktionsspalte – Sendungsnummer, Datum, Absender, Empfänger und Gewicht bleiben an ihrer alten
-Position. Ohne Treffer erscheint „–", bei mehrdeutigen Namen „⚠ Prüfen" im Tooltip.
+beim Seitenaufruf) und ordnet sie über den Empfängernamen zu. Die Spalte steht am **Anfang** der
+Tabelle (vor der Paketnummer), ist etwas breiter und übernimmt im Kopfzeilen-Design exakt den
+Portal-Look. Die übrigen Spalten verteilen sich auf den Rest, die PDF-Aktionsspalte bleibt die letzte.
+Alle Texte in der Tabelle nutzen dieselbe Schriftgröße, und der Druck-Knopf ist nur noch ein
+Drucker-Icon (Tooltip + `aria-label` „Drucken"). Ohne Treffer erscheint „–", bei mehrdeutigen Namen
+„⚠ Prüfen" im Tooltip.
+
+Das Melde-Protokoll (✓ eBay) ist tolerant gegen abweichend formatierte Sendungsnummern und
+Zeitstempel: Einträge mit ISO-Zeitstempel, Sekunden oder fehlendem Datum werden nicht mehr
+stillschweigend verworfen, und ein Teil-Refresh des Index löscht keine bekannten Meldungen mehr.
 
 ## Installation (ladenentpackt)
 
