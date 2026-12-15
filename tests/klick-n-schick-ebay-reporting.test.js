@@ -313,8 +313,49 @@ function createHarness(options = {}) {
         orders = [],
         fetchError = null,
         createResponses = {},
-        printFormat = 'a4_centered'
+        printFormat = 'a4_centered',
+        portalHtml = '',
+        portalRows = []
     } = options;
+
+    const fetchCalls = [];
+
+    /** Fake-DOM der Ebay-Import-Tabelle (tblebaydata). */
+    function buildPortalDoc() {
+        const portalDoc = new FakeDocument();
+        const table = portalDoc.createElement('table');
+        table.setAttribute('class', 'tblebaydata');
+        if (portalRows.length) {
+            const header = portalDoc.createElement('tr');
+            ['', 'Artikel', 'Preis', 'Kaeuferadresse'].forEach((label) => {
+                const th = portalDoc.createElement('th');
+                th.textContent = label;
+                header.appendChild(th);
+            });
+            table.appendChild(header);
+        }
+        portalRows.forEach((entry) => {
+            const tr = portalDoc.createElement('tr');
+            const tdCheck = portalDoc.createElement('td');
+            tdCheck.className = 'datarow';
+            tr.appendChild(tdCheck);
+            const tdItem = portalDoc.createElement('td');
+            tdItem.textContent = entry.item;
+            tr.appendChild(tdItem);
+            const tdPrice = portalDoc.createElement('td');
+            tdPrice.textContent = '19,90 EUR';
+            tr.appendChild(tdPrice);
+            const tdAddr = portalDoc.createElement('td');
+            tdAddr.className = 'datarow';
+            const span = portalDoc.createElement('span');
+            span.setAttribute('title', ['Adresse', entry.buyer, 'Musterweg 1', '00000 Musterstadt', 'Musterland'].join('::'));
+            tdAddr.appendChild(span);
+            tr.appendChild(tdAddr);
+            table.appendChild(tr);
+        });
+        portalDoc.body.appendChild(table);
+        return portalDoc;
+    }
 
     const doc = new FakeDocument();
     rows.forEach((row) => appendParcelRow(doc, row));
@@ -433,6 +474,15 @@ function createHarness(options = {}) {
         },
         downloadPdfBlob: (blob, filename) => downloads.push({ blob, filename }),
         printPdfBlob: (blob) => printedBlobs.push(blob),
+        fetch: (url) => {
+            fetchCalls.push(url);
+            return Promise.resolve({ ok: true, status: 200, text: async () => portalHtml });
+        },
+        DOMParser: class {
+            parseFromString() {
+                return buildPortalDoc();
+            }
+        },
         console
     };
 
@@ -464,8 +514,8 @@ function createHarness(options = {}) {
         sandbox,
         messages,
         toasts,
-        messages,
         orders,
+        fetchCalls,
         downloads,
         printedBlobs,
         processedModes,
@@ -1196,10 +1246,10 @@ check('Druck-Knopf ist ein Icon, Tabellentext hat eine einheitliche Schriftgrö�
     assert.ok(block.includes('font-size: 12px !important'), 'einheitliche Schriftgröße 12px');
 });
 
-check('Leiste hat den Knopf "Alle Titel abrufen"', async () => {
+check('Leiste hat den Knopf "Alle Titel abrufen" und liest das Portal', async () => {
     const h = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
-        orders: [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]
+        portalRows: [{ buyer: 'Celina Knäbler', item: 'LEGO Set 12345' }]
     });
 
     h.setup();
@@ -1211,13 +1261,28 @@ check('Leiste hat den Knopf "Alle Titel abrufen"', async () => {
 
     titlesButton.click();
     await wait(40);
-    const syncCall = h.messages.find((message) => message.type === 'SENDPILOT_EBAY_SYNC');
-    assert.ok(syncCall, 'Knopf ruft die eBay-API auf');
-    assert.strictEqual(syncCall.options.unfulfilledOnly, false,
-        'auch gemeldete (erfüllte) Bestellungen durchsuchen');
-    assert.strictEqual(syncCall.options.days, 90);
-    assert.ok(h.toasts.some((toast) => toast.msg.includes('eBay-Bestellungen geladen')),
-        'Toast zeigt, wie viele Bestellungen geladen wurden');
+    assert.strictEqual(h.fetchCalls[0], '/portal/ebayimport',
+        'Titel kommen aus der Ebay-Import-Seite des Portals');
+    const cell = h.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(cell && cell.textContent.includes('LEGO Set 12345'),
+        'Portal-Titel erscheint in der Artikelspalte');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Verkäufe aus dem Portal geladen')),
+        'Toast zeigt, wie viele Verkäufe aus dem Portal geladen wurden');
+});
+
+check('Portal-Abruf ohne Verkäufe meldet das freundlich', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        portalRows: []
+    });
+
+    h.setup();
+    await wait(20);
+
+    h.doc.getElementById('sp-ebay-batch-titles').click();
+    await wait(40);
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('keine Verkäufe gefunden')),
+        'Hinweis, wenn die Ebay-Import-Seite leer ist');
 });
 
 check('Absender-Spalte wird ausgeblendet, Status-Spalte steht vor den PDF-Aktionen', async () => {
@@ -1307,10 +1372,10 @@ check('Titel-Knopf nur ohne Titel, Titel kommen aus API oder Melde-Protokoll', a
     assert.strictEqual(matchedCell.querySelector('.sp-ebay-title-btn'), null,
         'Bei zugeordnetem Titel gibt es keinen Abruf-Knopf');
 
-    // 3) Kein Titel → Knopf da, Klick lädt über die API nach (alle Bestellungen)
+    // 3) Kein Titel → Knopf da, Klick lädt aus dem Portal nach
     const hOpen = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Niemand Bekannt', dataid: '1' }],
-        orders: []
+        portalRows: [{ buyer: 'Niemand Bekannt', item: 'LEGO Minecraft 21265' }]
     });
     hOpen.setup();
     await wait(20);
@@ -1321,20 +1386,16 @@ check('Titel-Knopf nur ohne Titel, Titel kommen aus API oder Melde-Protokoll', a
     const reloadButton = openCell.querySelector('.sp-ebay-title-btn');
     assert.ok(reloadButton, 'Ohne Titel braucht es den Abruf-Knopf');
 
-    hOpen.orders.push({ orderId: '10-9', buyer: 'Niemand Bekannt', item: 'LEGO Minecraft 21265' });
     reloadButton.click();
     await wait(40);
 
     const updatedCell = hOpen.doc.querySelectorAll('.sp-ebay-article-cell')[0];
     assert.ok(updatedCell.textContent.includes('LEGO Minecraft 21265'),
-        'Nachgeladener Titel erscheint in der Zelle');
+        'Aus dem Portal nachgeladener Titel erscheint in der Zelle');
     assert.strictEqual(updatedCell.querySelector('.sp-ebay-title-btn'), null,
         'Nach erfolgreichem Laden verschwindet der Knopf');
-    const syncCall = hOpen.messages.find((message) => message.type === 'SENDPILOT_EBAY_SYNC');
-    assert.ok(syncCall, 'Titel werden über die eBay-API nachgeladen');
-    assert.strictEqual(syncCall.options.unfulfilledOnly, false,
-        'Auch gemeldete (erfüllte) Bestellungen müssen durchsucht werden');
-    assert.strictEqual(syncCall.options.days, 90);
+    assert.ok(hOpen.fetchCalls.includes('/portal/ebayimport'),
+        'Titel werden aus der Ebay-Import-Seite nachgeladen');
 });
 
 check('Ohne gecachte eBay-Verkäufe erscheint keine Artikelspalte', async () => {

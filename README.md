@@ -90,13 +90,15 @@ die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar
 Die Tabelle wird außerdem um zwei Spalten ergänzt:
 
 - **Artikel (eBay)** – am **Anfang** der Tabelle (vor der Paketnummer), etwas breiter, im
-  Kopfzeilen-Design des Portals. Quelle sind die **eBay-API** (`sell/fulfillment`, alle Bestellungen
-  der letzten 90 Tage) und die gecachten Verkäufe aus *Ebay-Import* – **nicht** die Portal-Seite
-  „Meine Bestellungen". Zuordnung über den Empfängernamen. Steht kein Titel in der Zelle, holt der
-  kleine **⟳-Knopf** die Titel frisch nach; bei vorhandenem Titel gibt es keinen Knopf. Der Titel
+  Kopfzeilen-Design des Portals. Quelle ist **das Portal selbst**: die Ebay-Import-Seite
+  (`/portal/ebayimport`, Tabelle `tblebaydata`) wird ausgelesen – Käufername aus dem Adress-Span,
+  Artikeltitel über die Spaltenüberschrift („Artikel"/„Titel") bzw. die längste Textzelle. Kein
+  eBay-API-Aufruf. Zuordnung über den Empfängernamen. Steht kein Titel in der Zelle, holt der kleine
+  **⟳-Knopf** die Titel aus dem Portal nach; bei vorhandenem Titel gibt es keinen Knopf. Der Titel
   bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll geschrieben wird.
   Zusätzlich gibt es in der Sammel-Leiste den Knopf **🏷 Alle Titel abrufen** für alle Zeilen der
-  Seite; der Toast danach nennt, wie viele Bestellungen geladen und wie viele zugeordnet wurden.
+  Seite; der Toast danach nennt, wie viele Verkäufe aus dem Portal geladen und wie viele
+  zugeordnet wurden.
 - **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
   Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.
 

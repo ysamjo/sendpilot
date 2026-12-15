@@ -2213,7 +2213,7 @@
             type: 'button',
             className: 'sp-ebay-batch-titles',
             text: '🏷 Alle Titel abrufen',
-            title: 'eBay-Bestellungen der letzten 90 Tage von der eBay-API laden und die Artikeltitel in der Tabelle nachtragen (Quelle: eBay-API + Ebay-Import, nicht "Meine Bestellungen" im Portal)'
+            title: 'Artikeltitel aus dem Portal laden: die Ebay-Import-Seite (/portal/ebayimport) wird ausgelesen und die Titel in die Tabelle nachgetragen (Zuordnung über den Empfängernamen)'
         });
         titlesButton.addEventListener('click', (event) => {
             if (event && event.preventDefault) event.preventDefault();
@@ -2501,29 +2501,101 @@
         }
     }
 
+    /** Lädt eine Portal-Seite (gleiche Origin, mit Login-Cookies). */
+    function knsPortalFetch(path) {
+        return fetch(path, { credentials: 'same-origin' }).then((response) => {
+            if (!response.ok) throw new Error(`HTTP ${response.status} für ${path}`);
+            return response.text();
+        });
+    }
+
     /**
-     * Holt die eBay-Verkäufe frisch und schreibt die Titel in die Tabelle.
-     * Wichtig: ALLE Bestellungen der letzten 90 Tage (unfulfilledOnly: false) –
-     * bereits gemeldete Bestellungen sind erfüllt und kämen sonst nicht mehr
-     * zurück, ihre Titel wären also unauffindbar.
+     * Parst die Tabelle der Ebay-Import-Seite (table.tblebaydata): pro Zeile
+     * Käufername (aus dem Adress-Span "…::Name::Straße::Ort::Land") und
+     * Artikeltitel. Die Titelspalte wird vorzugsweise über die Kopfzeile
+     * ("Artikel"/"Titel") bestimmt, sonst die längste Textzelle der Zeile.
+     */
+    function parsePortalEbayOrders(root) {
+        const orders = [];
+        if (!root || typeof root.querySelectorAll !== 'function') return orders;
+
+        const rowCells = (row) => Array.from(row.children)
+            .filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH');
+        const cellText = (cell) => String((cell && (cell.textContent || '')) || '').trim();
+        const findAddress = (row) => {
+            const spans = Array.from(row.querySelectorAll ? row.querySelectorAll('span') : []);
+            for (const span of spans) {
+                const title = span.getAttribute ? String(span.getAttribute('title') || '') : '';
+                if (!title.includes('::')) continue;
+                const parts = title.split('::').map((part) => part.trim());
+                if (parts.length >= 3 && parts[1]) {
+                    return { buyer: parts[1], span };
+                }
+            }
+            return null;
+        };
+
+        Array.from(root.querySelectorAll('table.tblebaydata')).forEach((table) => {
+            const rows = Array.from(table.querySelectorAll('tr'));
+            let titleIndex = -1;
+            const dataRows = [];
+            rows.forEach((row) => {
+                if (findAddress(row)) {
+                    dataRows.push(row);
+                    return;
+                }
+                const cells = rowCells(row);
+                if (cells.length < 2) return;
+                cells.forEach((cell, index) => {
+                    if (titleIndex === -1 && /artikel|titel|produkt/i.test(cellText(cell))) {
+                        titleIndex = index;
+                    }
+                });
+            });
+
+            dataRows.forEach((row) => {
+                const address = findAddress(row);
+                if (!address || !address.buyer) return;
+                const cells = rowCells(row);
+                let title = '';
+                if (titleIndex >= 0 && cells[titleIndex] && cells[titleIndex] !== address.span.closest('td')) {
+                    title = cellText(cells[titleIndex]);
+                }
+                if (!title) {
+                    // Fallback: längste Textzelle außerhalb der Adresszelle
+                    const addressCell = address.span.closest ? address.span.closest('td') : null;
+                    cells.forEach((cell) => {
+                        if (cell === addressCell) return;
+                        const text = cellText(cell);
+                        if (text.length > title.length && /[a-zA-Z]/.test(text)) title = text;
+                    });
+                }
+                if (!title) return;
+                orders.push({ buyer: address.buyer, item: title, orderId: '' });
+            });
+        });
+        return orders;
+    }
+
+    /**
+     * Holt die Artikeltitel direkt aus dem Portal: die Seite /portal/ebayimport
+     * (Tabelle tblebaydata) enthält zu jedem Verkauf Käufer und Titel – ganz
+     * ohne eBay-API.
      */
     function refreshEbayArticleTitles() {
-        showToast('eBay-Titel werden geladen (eBay-API, 90 Tage) …', 'info', 3000);
-        return knsSendMessage({
-            type: 'SENDPILOT_EBAY_SYNC',
-            options: { unfulfilledOnly: false, days: 90, limit: 100 }
-        })
-            .then((response) => {
-                if (!response || response.ok !== true) {
-                    const reason = (response && response.error) || 'unbekannter Fehler';
-                    showToast(`Titel konnten nicht geladen werden: ${reason}`, 'warn', 6000);
-                    return null;
+        showToast('Titel werden aus dem Portal geladen (Ebay Import) …', 'info', 3000);
+        return knsPortalFetch('/portal/ebayimport')
+            .then((html) => {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const orders = parsePortalEbayOrders(doc);
+                if (!orders.length) {
+                    showToast(
+                        'Auf „Ebay Import“ keine Verkäufe gefunden – bitte die Seite einmal im Portal öffnen (dort läuft der Import).',
+                        'warn',
+                        6000
+                    );
+                    return;
                 }
-                return knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-            })
-            .then((response) => {
-                if (!response || !response.ok || !Array.isArray(response.orders)) return;
-                const orders = response.orders;
                 addEbayArticleColumn(orders);
                 const parcels = collectEbayParcels();
                 let matched = 0;
@@ -2533,11 +2605,10 @@
                         matched += 1;
                     }
                 });
-                const kind = matched > 0 ? 'success' : 'warn';
                 showToast(
-                    `${orders.length} eBay-Bestellungen geladen · ${matched} von ${parcels.length}`
+                    `${orders.length} Verkäufe aus dem Portal geladen · ${matched} von ${parcels.length}`
                     + ' Paketscheinen zugeordnet (Abgleich über Empfängername)',
-                    kind,
+                    matched > 0 ? 'success' : 'warn',
                     5000
                 );
             })
