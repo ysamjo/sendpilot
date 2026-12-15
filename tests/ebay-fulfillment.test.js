@@ -291,7 +291,11 @@ check('createShippingFulfillment: syncEbayOrders (alle) pflegt den Titel-Cache',
     });
         
     const orders = plain(await sp.syncEbayOrders({ unfulfilledOnly: false, days: 90, limit: 100 }));
-    assert.strictEqual(orders.length, 1);
+    // Rückgabe = gemergte Titelliste (frisch + alter Titel-Cache + Offen-Cache)
+    assert.strictEqual(orders.length, 3);
+    assert.ok(orders.some((order) => order.orderId === 'O-1'));
+    assert.ok(orders.some((order) => order.orderId === 'O-OLD'));
+    assert.ok(orders.some((order) => order.orderId === 'O-OPEN'));
     const all = plain(JSON.parse(JSON.stringify(storage.data[SP_KEYS.all])));
     assert.ok(all.some((order) => order.orderId === 'O-1' && order.item === 'LEGO Set'),
         'neue Bestellung landet im Titel-Cache');

@@ -2208,8 +2208,20 @@
             if (event && event.preventDefault) event.preventDefault();
             void downloadNewEbayLabels();
         });
+        const titlesButton = knsCreate('button', {
+            id: 'sp-ebay-batch-titles',
+            type: 'button',
+            className: 'sp-ebay-batch-titles',
+            text: '🏷 Alle Titel abrufen',
+            title: 'eBay-Bestellungen der letzten 90 Tage von der eBay-API laden und die Artikeltitel in der Tabelle nachtragen (Quelle: eBay-API + Ebay-Import, nicht "Meine Bestellungen" im Portal)'
+        });
+        titlesButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            void refreshEbayArticleTitles();
+        });
         bar.appendChild(info);
         bar.appendChild(button);
+        bar.appendChild(titlesButton);
         bar.appendChild(printButton);
         bar.appendChild(printReportButton);
         bar.appendChild(downloadButton);
@@ -2496,7 +2508,7 @@
      * zurück, ihre Titel wären also unauffindbar.
      */
     function refreshEbayArticleTitles() {
-        showToast('eBay-Titel werden geladen …', 'info', 2500);
+        showToast('eBay-Titel werden geladen (eBay-API, 90 Tage) …', 'info', 3000);
         return knsSendMessage({
             type: 'SENDPILOT_EBAY_SYNC',
             options: { unfulfilledOnly: false, days: 90, limit: 100 }
@@ -2504,14 +2516,15 @@
             .then((response) => {
                 if (!response || response.ok !== true) {
                     const reason = (response && response.error) || 'unbekannter Fehler';
-                    showToast(`Titel konnten nicht geladen werden: ${reason}`, 'warn', 5000);
+                    showToast(`Titel konnten nicht geladen werden: ${reason}`, 'warn', 6000);
                     return null;
                 }
                 return knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
             })
             .then((response) => {
                 if (!response || !response.ok || !Array.isArray(response.orders)) return;
-                addEbayArticleColumn(response.orders);
+                const orders = response.orders;
+                addEbayArticleColumn(orders);
                 const parcels = collectEbayParcels();
                 let matched = 0;
                 parcels.forEach((parcel) => {
@@ -2520,11 +2533,17 @@
                         matched += 1;
                     }
                 });
-                showToast(`${matched} von ${parcels.length} Paketscheinen mit eBay-Titel`, 'success', 4000);
+                const kind = matched > 0 ? 'success' : 'warn';
+                showToast(
+                    `${orders.length} eBay-Bestellungen geladen · ${matched} von ${parcels.length}`
+                    + ' Paketscheinen zugeordnet (Abgleich über Empfängername)',
+                    kind,
+                    5000
+                );
             })
             .catch((error) => {
                 const message = error && error.message ? error.message : String(error);
-                showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 5000);
+                showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 6000);
             });
     }
 
@@ -2649,6 +2668,20 @@
             }
             #sp-ebay-batch-download:disabled {
                 background: #ddd6fe;
+                cursor: not-allowed;
+            }
+            #sp-ebay-batch-titles {
+                background: #0891b2;
+                color: #fff;
+                border: 0;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            #sp-ebay-batch-titles:disabled {
+                background: #a5f3fc;
                 cursor: not-allowed;
             }
             .sp-ebay-row-btn {

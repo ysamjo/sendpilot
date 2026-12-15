@@ -1196,6 +1196,30 @@ check('Druck-Knopf ist ein Icon, Tabellentext hat eine einheitliche Schriftgrö�
     assert.ok(block.includes('font-size: 12px !important'), 'einheitliche Schriftgröße 12px');
 });
 
+check('Leiste hat den Knopf "Alle Titel abrufen"', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        orders: [{ orderId: '10-1', buyer: 'Celina Knäbler', item: 'LEGO Set' }]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const titlesButton = h.doc.getElementById('sp-ebay-batch-titles');
+    assert.ok(titlesButton, 'Leiste braucht den Knopf "Alle Titel abrufen"');
+    assert.ok(titlesButton.textContent.includes('Alle Titel abrufen'));
+
+    titlesButton.click();
+    await wait(40);
+    const syncCall = h.messages.find((message) => message.type === 'SENDPILOT_EBAY_SYNC');
+    assert.ok(syncCall, 'Knopf ruft die eBay-API auf');
+    assert.strictEqual(syncCall.options.unfulfilledOnly, false,
+        'auch gemeldete (erfüllte) Bestellungen durchsuchen');
+    assert.strictEqual(syncCall.options.days, 90);
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('eBay-Bestellungen geladen')),
+        'Toast zeigt, wie viele Bestellungen geladen wurden');
+});
+
 check('Absender-Spalte wird ausgeblendet, Status-Spalte steht vor den PDF-Aktionen', async () => {
     const h = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]

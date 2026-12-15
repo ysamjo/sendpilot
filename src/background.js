@@ -313,22 +313,31 @@ async function syncEbayOrders(options = {}) {
     const mapped = (Array.isArray(data.orders) ? data.orders : [])
         .map(mapEbayOrder)
         .filter((order) => order.orderId);
-    await chrome.storage.local.set({ [EBAY_API.orders]: mapped.slice(0, EBAY_LIMIT) });
 
-    // Bei "alle Bestellungen" den Titel-Cache pflegen (gemeldete Bestellungen
-    // sind nicht mehr offen, ihre Titel aber weiterhin interessant).
+    // Bei "alle Bestellungen" NUR den Titel-Cache pflegen – der Offen-Cache
+    // (EBAY_API.orders) gehört dem Popup und würde sonst mit erfüllten
+    // Bestellungen überschrieben. (gemeldete Bestellungen sind nicht mehr
+    // offen, ihre Titel aber weiterhin interessant)
     if (options.unfulfilledOnly === false) {
-        const store = await chrome.storage.local.get(EBAY_API_ORDERS_ALL_KEY);
-        const previous = Array.isArray(store[EBAY_API_ORDERS_ALL_KEY])
+        const store = await chrome.storage.local.get([
+            EBAY_API_ORDERS_ALL_KEY, EBAY_API.orders
+        ]);
+        const previousAll = Array.isArray(store[EBAY_API_ORDERS_ALL_KEY])
             ? store[EBAY_API_ORDERS_ALL_KEY] : [];
+        const openOrders = Array.isArray(store[EBAY_API.orders]) ? store[EBAY_API.orders] : [];
         const merged = [...mapped];
-        previous.forEach((order) => {
+        [...previousAll, ...openOrders].forEach((order) => {
             if (order && order.orderId && !merged.some((item) => item.orderId === order.orderId)) {
                 merged.push(order);
             }
         });
-        await chrome.storage.local.set({ [EBAY_API_ORDERS_ALL_KEY]: merged.slice(0, EBAY_API_ORDERS_ALL_LIMIT) });
+        await chrome.storage.local.set({
+            [EBAY_API_ORDERS_ALL_KEY]: merged.slice(0, EBAY_API_ORDERS_ALL_LIMIT)
+        });
+        return merged;
     }
+
+    await chrome.storage.local.set({ [EBAY_API.orders]: mapped.slice(0, EBAY_LIMIT) });
     return mapped;
 }
 

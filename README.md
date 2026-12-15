@@ -90,13 +90,13 @@ die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar
 Die Tabelle wird außerdem um zwei Spalten ergänzt:
 
 - **Artikel (eBay)** – am **Anfang** der Tabelle (vor der Paketnummer), etwas breiter, im
-  Kopfzeilen-Design des Portals. SendPilot liest dafür die gecachten Verkäufe aus *eBay-Import über
-  die API* und von der eBay-Seite (kein zusätzlicher API-Call beim Seitenaufruf) und ordnet sie über
-  den Empfängernamen zu. Steht kein Titel in der Zelle, holt der kleine **⟳-Knopf** die eBay-Titel
-  frisch über die API nach – bewusst über **alle** Bestellungen der letzten 90 Tage, denn bereits
-  gemeldete Bestellungen sind erfüllt und kämen sonst nicht mehr zurück. Bei vorhandenem Titel gibt
-  es keinen Knopf; der Titel bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll
-  geschrieben wird.
+  Kopfzeilen-Design des Portals. Quelle sind die **eBay-API** (`sell/fulfillment`, alle Bestellungen
+  der letzten 90 Tage) und die gecachten Verkäufe aus *Ebay-Import* – **nicht** die Portal-Seite
+  „Meine Bestellungen". Zuordnung über den Empfängernamen. Steht kein Titel in der Zelle, holt der
+  kleine **⟳-Knopf** die Titel frisch nach; bei vorhandenem Titel gibt es keinen Knopf. Der Titel
+  bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll geschrieben wird.
+  Zusätzlich gibt es in der Sammel-Leiste den Knopf **🏷 Alle Titel abrufen** für alle Zeilen der
+  Seite; der Toast danach nennt, wie viele Bestellungen geladen und wie viele zugeordnet wurden.
 - **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
   Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.
 
