@@ -94,6 +94,7 @@ function loadBackground({ storage, fetchMock = async () => jsonResponse({}) } = 
             createShippingFulfillment,
             getReported,
             addReported,
+            getOrderFulfillments,
             pruneReported,
             findReported,
             ebayScopeInfo,
@@ -467,6 +468,40 @@ check('addReported: normalisiert ISO-Zeitstempel auf Millisekunden', async () =>
     const entry = storage.data[REPORTED_KEY][0];
     assert.strictEqual(typeof entry.reportedAt, 'number');
     assert.strictEqual(entry.reportedAt, Date.parse('2026-12-07T10:00:00.000Z'));
+});
+
+check('getOrderFulfillments: liest Sendungsnummern je Bestellung, Fehler werden übersprungen', async () => {
+    const calls = [];
+    const storage = createStorage({
+        [CONFIG_KEY]: baseConfig(),
+        [TOKENS_KEY]: writeTokens()
+    });
+    const fetchMock = async (url) => {
+        calls.push(url);
+        if (url.includes('/order/O-1/shipping_fulfillment')) {
+            return jsonResponse({
+                fulfillments: [{
+                    fulfillmentId: 'F1',
+                    trackingNumber: '01906066268814',
+                    shippingCarrierCode: 'DPD',
+                    shippedDate: '2026-12-15T12:00:00.000Z'
+                }]
+            });
+        }
+        if (url.includes('/order/O-2/shipping_fulfillment')) return jsonResponse({}, { ok: false, status: 404 });
+        return jsonResponse({});
+    };
+    const { sp } = loadBackground({ storage, fetchMock });
+    const result = plain(await sp.getOrderFulfillments(['O-1', 'O-2', 'O-1', '']));
+    assert.deepStrictEqual(result, [{
+        orderId: 'O-1',
+        trackingNumber: '01906066268814',
+        carrier: 'DPD',
+        fulfillmentId: 'F1',
+        shippedDate: '2026-12-15T12:00:00.000Z'
+    }]);
+    assert.strictEqual(calls.length, 2, 'Doppelte/Leere IDs werden nicht abgefragt');
+    assert.deepStrictEqual(plain(await sp.getOrderFulfillments([])), []);
 });
 
 check('addReported: begrenzt das Protokoll auf 500 Einträge', async () => {
