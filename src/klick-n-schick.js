@@ -165,7 +165,7 @@
     }
 
     // --- 3. UI-Hinweis-Banner (Toast) ---
-    function showToast(message, type = 'info', duration = 3000) {
+    function showToast(message, type = 'info', duration = 3000, key = '') {
         const id = 'kns-toast-container';
         let container = document.getElementById(id);
         if (!container) {
@@ -185,35 +185,45 @@
             document.body.appendChild(container);
         }
 
-        const toast = document.createElement('div');
-        toast.style.cssText = `
-            pointer-events: auto;
-            background: ${type === 'success' ? '#10b981' : type === 'warn' ? '#f59e0b' : '#1e40af'};
-            color: #ffffff;
-            padding: 9px 14px;
-            border-radius: 6px;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.25);
-            font-size: 13px;
-            font-weight: 500;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            opacity: 0;
-            transform: translateY(10px);
-            transition: all 0.25s ease-out;
-        `;
-        toast.innerHTML = `<span>⚡ <strong>Klick-n-Schick:</strong> ${message}</span>`;
-        container.appendChild(toast);
-
-        requestAnimationFrame(() => {
+        const background = type === 'success' ? '#10b981' : type === 'warn' ? '#f59e0b' : '#1e40af';
+        let toast = key ? document.getElementById(`kns-toast-${key}`) : null;
+        if (toast) {
+            if (toast._knsHideTimer) clearTimeout(toast._knsHideTimer);
+            if (toast._knsRemoveTimer) clearTimeout(toast._knsRemoveTimer);
+            toast.style.background = background;
             toast.style.opacity = '1';
             toast.style.transform = 'translateY(0)';
-        });
+        } else {
+            toast = document.createElement('div');
+            if (key) toast.id = `kns-toast-${key}`;
+            toast.style.cssText = `
+                pointer-events: auto;
+                background: ${background};
+                color: #ffffff;
+                padding: 9px 14px;
+                border-radius: 6px;
+                box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+                font-size: 13px;
+                font-weight: 500;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                opacity: 0;
+                transform: translateY(10px);
+                transition: all 0.25s ease-out;
+            `;
+            container.appendChild(toast);
+            requestAnimationFrame(() => {
+                toast.style.opacity = '1';
+                toast.style.transform = 'translateY(0)';
+            });
+        }
+        toast.innerHTML = `<span>⚡ <strong>Klick-n-Schick:</strong> ${message}</span>`;
 
-        setTimeout(() => {
+        toast._knsHideTimer = setTimeout(() => {
             toast.style.opacity = '0';
             toast.style.transform = 'translateY(10px)';
-            setTimeout(() => toast.remove(), 300);
+            toast._knsRemoveTimer = setTimeout(() => toast.remove(), 300);
         }, duration);
     }
 
@@ -1904,8 +1914,6 @@
     // Cache der bereits an eBay gemeldeten Sendungen: normalisierte trackingNumber -> reported-Eintrag
     let knsReportedIndex = null;
     let knsReportedRequested = false;
-    // In dieser Seite/Sitzung frisch gemeldete Sendungen – dürfen direkt danach noch gedruckt werden
-    const knsSessionReported = new Set();
     let knsResultOverlayTimer = null;
 
     /**
@@ -2175,17 +2183,6 @@
             if (event && event.preventDefault) event.preventDefault();
             openEbayBatchModal(null);
         });
-        const printButton = knsCreate('button', {
-            id: 'sp-ebay-batch-print',
-            type: 'button',
-            className: 'sp-ebay-batch-print',
-            text: '🖨️ Alle neuen drucken',
-            title: 'Alle noch nicht gemeldeten sowie in dieser Sitzung gemeldeten Paketscheine dieser Seite in einem Druckdialog drucken'
-        });
-        printButton.addEventListener('click', (event) => {
-            if (event && event.preventDefault) event.preventDefault();
-            void printNewEbayLabels(true);
-        });
         const printReportButton = knsCreate('button', {
             id: 'sp-ebay-batch-print-report',
             type: 'button',
@@ -2222,7 +2219,6 @@
         bar.appendChild(info);
         bar.appendChild(button);
         bar.appendChild(titlesButton);
-        bar.appendChild(printButton);
         bar.appendChild(printReportButton);
         bar.appendChild(downloadButton);
 
@@ -2787,12 +2783,12 @@
         const style = document.createElement('style');
         style.id = 'sp-ebay-reporting-style';
         style.textContent = `
-            /* Feste 3-Spalten-Leiste: Titelzeile + zwei Knopfreihen mit gleichen
+            /* Feste 2-Spalten-Leiste: Titelzeile + zwei Knopfreihen mit gleichen
                Breiten. Kein verwaister Umbruch-Knopf mehr, egal wie breit das
                Portal-Fenster ist. */
             #sp-ebay-batch-bar {
                 display: grid;
-                grid-template-columns: repeat(3, minmax(0, 1fr));
+                grid-template-columns: repeat(2, minmax(0, 1fr));
                 align-items: stretch;
                 gap: 6px;
                 margin: 6px 0 8px 0;
@@ -2827,20 +2823,6 @@
                 font-weight: 600;
                 cursor: pointer;
             }
-            #sp-ebay-batch-print {
-                background: #10b981;
-                color: #fff;
-                border: 0;
-                border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-            }
-            #sp-ebay-batch-print:disabled {
-                background: #a7f3d0;
-                cursor: not-allowed;
-            }
             #sp-ebay-batch-print-report {
                 background: #0f766e;
                 color: #fff;
@@ -2850,6 +2832,10 @@
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
+            }
+            #sp-ebay-batch-print-report:disabled {
+                background: #99f6e4;
+                cursor: not-allowed;
             }
             #sp-ebay-batch-download {
                 background: #7c3aed;
@@ -3606,7 +3592,6 @@
         if (!knsReportedIndex) knsReportedIndex = new Map();
         const key = knsNormalizeTracking(trackingNumber);
         knsReportedIndex.set(key || trackingNumber, info);
-        knsSessionReported.add(key || trackingNumber);
         annotateEbayRows();
     }
 
@@ -3726,18 +3711,12 @@
     /**
      * Auflistung auf "Meine Paketscheine" auf die noch neuen Paketscheine
      * eingrenzen: "neu" = noch nicht an eBay gemeldet (gleiche Auswahl wie der
-     * eBay-Sammel-Dialog). Mit includeSessionReported zählen zusätzlich die
-     * Sendungen als neu, die in dieser Sitzung gemeldet wurden – direkt danach
-     * soll der Paketschein noch gedruckt werden können. Ohne geladenen
-     * Melde-Index zählen alle Zeilen der Seite als neu.
+     * eBay-Sammel-Dialog). Ohne geladenen Melde-Index zählen alle Zeilen der
+     * Seite als neu.
      */
-    function selectNewEbayParcels(reportedIndex, includeSessionReported = false) {
+    function selectNewEbayParcels(reportedIndex) {
         const index = reportedIndex || knsReportedIndex;
-        return collectEbayParcels().filter((parcel) =>
-            !knsReportedHas(index, parcel.trackingNumber)
-            || (includeSessionReported
-                && knsSessionReported.has(knsNormalizeTracking(parcel.trackingNumber)))
-        );
+        return collectEbayParcels().filter((parcel) => !knsReportedHas(index, parcel.trackingNumber));
     }
 
     /**
@@ -3793,35 +3772,93 @@
         return await outDoc.save();
     }
 
+    const EBAY_LABEL_FETCH_CONCURRENCY = 4;
+    let ebayBatchBusy = false;
+
+    /** Sperrt Druck- und Download-Knopf, solange ein Batch-Druck/Download läuft. */
+    function setEbayBatchBusy(busy, activeId, progressText) {
+        ['sp-ebay-batch-print-report', 'sp-ebay-batch-download'].forEach((id) => {
+            const button = document.getElementById(id);
+            if (!button) return;
+            if (!button.dataset.idleText) button.dataset.idleText = button.textContent;
+            button.disabled = busy;
+            if (!busy) {
+                button.textContent = button.dataset.idleText;
+            } else if (id === activeId && progressText) {
+                button.textContent = progressText;
+            }
+        });
+    }
+
+    function showEbayBatchProgress(activeId, done, total) {
+        setEbayBatchBusy(true, activeId, `⏳ ${done}/${total}`);
+        showToast(`⏳ ${done}/${total} Paketscheine geladen …`, 'info', 4000, 'ebay-batch');
+    }
+
+    /**
+     * Lädt und schneidet die Paketscheine parallel (max. 4 gleichzeitig),
+     * behält aber die Reihenfolge der Tabelle bei.
+     */
+    async function processEbayLabelBatch(parcels, mode, onProgress) {
+        const results = new Array(parcels.length);
+        let next = 0;
+        let done = 0;
+        let failed = false;
+        const worker = async () => {
+            while (!failed) {
+                const index = next;
+                next += 1;
+                if (index >= parcels.length) return;
+                try {
+                    const raw = await fetchPdfBuffer(parcelPdfUrl(parcels[index]));
+                    results[index] = await processLabelPdf(raw, mode);
+                } catch (err) {
+                    failed = true;
+                    throw err;
+                }
+                done += 1;
+                if (onProgress) onProgress(done, parcels.length);
+            }
+        };
+        const workers = [];
+        const count = Math.min(EBAY_LABEL_FETCH_CONCURRENCY, parcels.length);
+        for (let i = 0; i < count; i += 1) workers.push(worker());
+        await Promise.all(workers);
+        return results;
+    }
+
     /**
      * Druckt alle neuen Paketscheine der Seite in einem einzigen Druckdialog:
      * PDFs laden, zuschneiden/zentrieren (A4) und zu einem Dokument zusammenführen.
      */
-    async function printNewEbayLabels(includeSessionReported = false) {
-        const reportedIndex = await getKnsReportedIndex();
-        const parcels = selectNewEbayParcels(reportedIndex, includeSessionReported);
-        if (!parcels.length) {
-            showToast('Keine druckbaren Paketscheine auf dieser Seite (alle bereits in früheren Sitzungen gemeldet).', 'info', 4000);
-            return [];
-        }
-
-        showToast(`🖨️ ${parcels.length} neue Paketscheine werden vorbereitet …`, 'info', 4000);
-
+    async function printNewEbayLabels() {
+        if (ebayBatchBusy) return [];
+        ebayBatchBusy = true;
+        const activeId = 'sp-ebay-batch-print-report';
+        setEbayBatchBusy(true, activeId);
         try {
-            const pdfLib = await loadPdfLib();
-            const processed = [];
-            for (const parcel of parcels) {
-                const raw = await fetchPdfBuffer(parcelPdfUrl(parcel));
-                processed.push(await processLabelPdf(raw, 'a4_centered'));
+            const reportedIndex = await getKnsReportedIndex();
+            const parcels = selectNewEbayParcels(reportedIndex);
+            if (!parcels.length) {
+                showToast('Keine druckbaren Paketscheine auf dieser Seite (alle bereits in früheren Sitzungen gemeldet).', 'info', 4000);
+                return [];
             }
+
+            showToast(`🖨️ ${parcels.length} neue Paketscheine werden vorbereitet …`, 'info', 4000, 'ebay-batch');
+            const pdfLib = await loadPdfLib();
+            const processed = await processEbayLabelBatch(parcels, 'a4_centered',
+                (done, total) => showEbayBatchProgress(activeId, done, total));
             const mergedBytes = await mergeLabelPdfs(pdfLib, processed);
             printPdfBlob(new Blob([mergedBytes], { type: 'application/pdf' }));
-            showToast('✓ Druckdialog für alle neuen Paketscheine gestartet!', 'success', 4000);
+            showToast('✓ Druckdialog für alle neuen Paketscheine gestartet!', 'success', 4000, 'ebay-batch');
             return parcels;
         } catch (err) {
             console.error('[KnS] Batch print error:', err);
-            showToast('Druckfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000);
+            showToast('Druckfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000, 'ebay-batch');
             return [];
+        } finally {
+            setEbayBatchBusy(false);
+            ebayBatchBusy = false;
         }
     }
 
@@ -3841,30 +3878,33 @@
      * Batch-Druck für Thermodrucker (A6) und zum Sammeln auf dem PC (A4).
      */
     async function downloadNewEbayLabels() {
-        const reportedIndex = await getKnsReportedIndex();
-        const parcels = selectNewEbayParcels(reportedIndex);
-        if (!parcels.length) {
-            showToast('Keine neuen Paketscheine auf dieser Seite (alle bereits gemeldet).', 'info', 4000);
-            return;
-        }
-
-        const mode = config && config.printFormat === 'a6_label' ? 'a6_label' : 'a4_centered';
-        const suffix = mode === 'a6_label' ? 'A6' : 'A4';
-        showToast(`⬇ ${parcels.length} neue Paketscheine werden als PDF (${suffix}) vorbereitet …`, 'info', 4000);
-
+        if (ebayBatchBusy) return;
+        ebayBatchBusy = true;
+        const activeId = 'sp-ebay-batch-download';
+        setEbayBatchBusy(true, activeId);
         try {
-            const pdfLib = await loadPdfLib();
-            const processed = [];
-            for (const parcel of parcels) {
-                const raw = await fetchPdfBuffer(parcelPdfUrl(parcel));
-                processed.push(await processLabelPdf(raw, mode));
+            const reportedIndex = await getKnsReportedIndex();
+            const parcels = selectNewEbayParcels(reportedIndex);
+            if (!parcels.length) {
+                showToast('Keine neuen Paketscheine auf dieser Seite (alle bereits gemeldet).', 'info', 4000);
+                return;
             }
+
+            const mode = config && config.printFormat === 'a6_label' ? 'a6_label' : 'a4_centered';
+            const suffix = mode === 'a6_label' ? 'A6' : 'A4';
+            showToast(`⬇ ${parcels.length} neue Paketscheine werden als PDF (${suffix}) vorbereitet …`, 'info', 4000, 'ebay-batch');
+            const pdfLib = await loadPdfLib();
+            const processed = await processEbayLabelBatch(parcels, mode,
+                (done, total) => showEbayBatchProgress(activeId, done, total));
             const mergedBytes = await mergeLabelPdfs(pdfLib, processed);
             downloadPdfBlob(new Blob([mergedBytes], { type: 'application/pdf' }), `Paketscheine_alle_neu_${suffix}.pdf`);
-            showToast(`✓ ${parcels.length} Paketscheine als PDF (${suffix}) gespeichert!`, 'success', 4000);
+            showToast(`✓ ${parcels.length} Paketscheine als PDF (${suffix}) gespeichert!`, 'success', 4000, 'ebay-batch');
         } catch (err) {
             console.error('[KnS] Batch download error:', err);
-            showToast('Downloadfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000);
+            showToast('Downloadfehler: ' + (err && err.message ? err.message : String(err)), 'warn', 5000, 'ebay-batch');
+        } finally {
+            setEbayBatchBusy(false);
+            ebayBatchBusy = false;
         }
     }
 

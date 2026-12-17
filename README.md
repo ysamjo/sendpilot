@@ -76,14 +76,12 @@ dort ist die Übergabe über die eBay-Seite bzw. die API der Weg.
 
 ### Sammel-Aktionen auf „Meine Paketscheine"
 
-Über der Tabelle erscheint eine Leiste mit vier Aktionen für die noch nicht an eBay gemeldeten Paketscheine:
-**Offene an eBay melden**, **Alle neuen drucken** (ein Druckdialog), **🖨️+📦 Drucken & melden**
+Über der Tabelle erscheint eine Leiste mit drei Aktionen für die noch nicht an eBay gemeldeten Paketscheine:
+**Offene an eBay melden**, **🖨️+📦 Drucken & melden**
 (druckt alle neuen und übergibt genau diese Sendungsnummern direkt an den Melde-Dialog – zwei Klicks weniger)
 und **Alle neuen herunterladen** (ein zusammengeführtes PDF `Paketscheine_alle_neu_A4.pdf` bzw. `_A6.pdf`).
 Der Download nutzt das in *Einstellungen → Klick-n-Schick PowerTools → Druckformat* gewählte Format –
-A4 zentriert oder A6-Thermo. **Alle neuen drucken** schließt ausdrücklich auch die Sendungen ein, die
-in derselben Sitzung gerade an eBay gemeldet wurden (Zeile zeigt dann ✓ eBay) – der Paketschein kann
-direkt nach dem Melden gedruckt werden. Download und Kombi-Knopf bleiben auf noch nicht gemeldete
+A4 zentriert oder A6-Thermo. Download und Kombi-Knopf sind auf noch nicht gemeldete
 Sendungen begrenzt. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
 die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar bleibt.
 
@@ -102,7 +100,7 @@ Die Tabelle wird außerdem um zwei Spalten ergänzt:
   Derselbe Abruf gleicht auch falsch als „offen" geführte Zeilen ab: Ist die zugeordnete
   Bestellung bei eBay erfüllt und ihre dort hinterlegte Sendungsnummer identisch, wird die Zeile
   als ✓ Gemeldet erkannt und dauerhaft ins Melde-Protokoll übernommen (z. B. wenn die Meldung
-  direkt auf ebay.de erfolgte). Die Sammel-Leiste selbst ist ein festes 3-Spalten-Grid
+  direkt auf ebay.de erfolgte). Die Sammel-Leiste selbst ist ein festes 2-Spalten-Grid
   (Überschrift plus zwei Knopfreihen) – kein einzelner Knopf bricht mehr allein um.
 - **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
   Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.

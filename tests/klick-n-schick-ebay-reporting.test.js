@@ -850,7 +850,7 @@ check('Doppelte Order-ID blockiert das Bestätigen', async () => {
 });
 
 // --- Batch-Druck: Alle neuen Paketscheine -----------------------------------
-check('Sammel-Leiste zeigt den Druck-Knopf für alle neuen Paketscheine', async () => {
+check('Sammel-Leiste zeigt keinen eigenen Druck-Knopf mehr für alle neuen Paketscheine', async () => {
     const h = createHarness({
         rows: [
             { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '135931' },
@@ -866,10 +866,8 @@ check('Sammel-Leiste zeigt den Druck-Knopf für alle neuen Paketscheine', async 
 
     const bar = h.doc.getElementById('sp-ebay-batch-bar');
     assert.ok(bar, 'Sammel-Leiste muss existieren');
-    const printButton = h.doc.getElementById('sp-ebay-batch-print');
-    assert.ok(printButton, 'Druck-Knopf muss in der Sammel-Leiste existieren');
-    assert.ok(printButton.textContent.includes('Alle neuen drucken'));
-    assert.ok(printButton.title.includes('in dieser Sitzung gemeldeten'));
+    assert.strictEqual(h.doc.getElementById('sp-ebay-batch-print'), null,
+        'Eigener Druck-Knopf ist entfernt');
 });
 
 check('selectNewEbayParcels filtert bereits gemeldete Paketscheine heraus', async () => {
@@ -910,24 +908,7 @@ check('selectNewEbayParcels ohne Melde-Index zählt alle Zeilen der Seite als ne
     assert.strictEqual(filtered[0].trackingNumber, '1234567890123456');
 });
 
-check('selectNewEbayParcels schließt in dieser Sitzung gemeldete Sendungen auf Wunsch ein', () => {
-    const h = createHarness({
-        rows: [
-            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
-            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
-        ]
-    });
-
-    const index = new Map([['01906066268541', { orderId: 'A' }]]);
-    h.sandbox.markEbayReported('01906066268541', { orderId: 'A' });
-
-    assert.strictEqual(h.sandbox.selectNewEbayParcels(index).length, 1);
-    const included = h.sandbox.selectNewEbayParcels(index, true);
-    assert.strictEqual(included.length, 2);
-    assert.ok(included.some((parcel) => parcel.trackingNumber === '01906066268541'));
-});
-
-check('Druck-Knopf druckt auch frisch in dieser Sitzung gemeldete Paketscheine', async () => {
+check('Batch-Druck druckt keine frisch gemeldeten Paketscheine erneut', async () => {
     const h = createHarness({
         rows: [
             { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
@@ -944,11 +925,11 @@ check('Druck-Knopf druckt auch frisch in dieser Sitzung gemeldete Paketscheine',
     h.sandbox.markEbayReported('01906066268541', { orderId: 'A' });
     h.sandbox.markEbayReported('1234567890123456', { orderId: 'B' });
 
-    h.doc.getElementById('sp-ebay-batch-print').click();
+    await h.sandbox.printNewEbayLabels();
     await wait(30);
 
-    assert.strictEqual(h.printedBlobs.length, 1, 'Druckdialog trotz ✓ eBay gestartet');
-    assert.strictEqual(h.processedModes.length, 2, 'Beide frisch gemeldeten Scheine sind im PDF');
+    assert.strictEqual(h.printedBlobs.length, 0);
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine druckbaren Paketscheine')));
 });
 
 check('Kombi-Knopf meldet frisch gemeldete Sendungen nicht erneut', async () => {
@@ -988,7 +969,7 @@ check('parcelPdfUrl nutzt den openpdf-Href und fällt auf showdata.aspx zurück'
     assert.ok(h.sandbox.parcelPdfUrl(parcel).includes('dataid=99'));
 });
 
-check('Druck-Knopf zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind', async () => {
+check('Batch-Druck zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind', async () => {
     const h = createHarness({
         rows: [
             { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }
@@ -1001,7 +982,7 @@ check('Druck-Knopf zeigt Hinweis, wenn alle Paketscheine bereits gemeldet sind',
     h.setup();
     await wait(20);
 
-    h.doc.getElementById('sp-ebay-batch-print').click();
+    await h.sandbox.printNewEbayLabels();
     await wait(30);
 
     assert.ok(h.toasts.some((toast) => toast.msg.includes('Keine druckbaren Paketscheine')),
@@ -1061,6 +1042,47 @@ check('downloadNewEbayLabels fasst alle neuen Paketscheine in einem PDF zusammen
     assert.strictEqual(h.downloads[0].filename, 'Paketscheine_alle_neu_A4.pdf');
     assert.strictEqual(h.downloads[0].blob.type, 'application/pdf');
     assert.ok(h.toasts.some((toast) => toast.msg.includes('gespeichert')));
+});
+
+check('Batch-Druck lädt Paketscheine parallel, sperrt die Knöpfe und zeigt Fortschritt', async () => {
+    const h = createHarness({
+        rows: [1, 2, 3, 4, 5, 6].map((n) => ({
+            tracking: `0190606626854${n}`,
+            recipient: `Kunde ${n}`,
+            dataid: String(n)
+        }))
+    });
+
+    h.setup();
+    await wait(20);
+
+    const printButton = h.doc.getElementById('sp-ebay-batch-print-report');
+    const downloadButton = h.doc.getElementById('sp-ebay-batch-download');
+    let active = 0;
+    let maxActive = 0;
+    let sawDisabled = false;
+    h.sandbox.fetchPdfBuffer = async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        if (printButton.disabled && downloadButton.disabled) sawDisabled = true;
+        await Promise.resolve();
+        await Promise.resolve();
+        active -= 1;
+        return new Uint8Array([4]);
+    };
+
+    await h.sandbox.printNewEbayLabels();
+
+    assert.strictEqual(maxActive, 4, 'Maximal vier PDFs werden gleichzeitig geladen');
+    assert.ok(sawDisabled, 'Beide Batch-Knöpfe sind während der Vorbereitung gesperrt');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Paketscheine geladen')),
+        'Fortschritt wird angezeigt');
+    assert.strictEqual(h.processedModes.length, 6);
+    assert.strictEqual(h.printedBlobs.length, 1);
+    assert.strictEqual(printButton.disabled, false, 'Druck-Knopf wird wieder freigegeben');
+    assert.strictEqual(downloadButton.disabled, false, 'Download-Knopf wird wieder freigegeben');
+    assert.ok(printButton.textContent.includes('Drucken & melden'),
+        'Knopftext wird nach dem Lauf wiederhergestellt');
 });
 
 check('downloadNewEbayLabels nutzt A6-Thermo, wenn es in den Einstellungen gewählt ist', async () => {
@@ -1379,8 +1401,8 @@ check('Reporting-Leiste ist ein festes Grid ohne verwaisten Umbruch-Knopf', () =
     assert.ok(anchor > 0, 'Regel für die Reporting-Leiste muss existieren');
     const block = knsSource.slice(anchor, anchor + 900);
     assert.ok(block.includes('display: grid'), 'Leiste nutzt Grid statt Flex-Umbruch');
-    assert.ok(block.includes('grid-template-columns: repeat(3, minmax(0, 1fr))'),
-        'Drei gleich breite Spalten');
+    assert.ok(block.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'),
+        'Zwei gleich breite Spalten');
     assert.ok(block.includes('grid-column: 1 / -1'), 'Überschrift über die ganze Breite');
     assert.ok(block.includes('text-overflow: ellipsis'), 'Lange Knopftexte werden gekürzt statt umzubrechen');
 });
