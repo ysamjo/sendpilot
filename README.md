@@ -90,15 +90,20 @@ die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar
 Die Tabelle wird außerdem um zwei Spalten ergänzt:
 
 - **Artikel (eBay)** – am **Anfang** der Tabelle (vor der Paketnummer), etwas breiter, im
-  Kopfzeilen-Design des Portals. Quelle ist **das Portal selbst**: die Ebay-Import-Seite
-  (`/portal/ebayimport`, Tabelle `tblebaydata`) wird ausgelesen – Käufername aus dem Adress-Span,
-  Artikeltitel über die Spaltenüberschrift („Artikel"/„Titel") bzw. die längste Textzelle. Kein
-  eBay-API-Aufruf. Zuordnung über den Empfängernamen. Steht kein Titel in der Zelle, holt der kleine
-  **⟳-Knopf** die Titel aus dem Portal nach; bei vorhandenem Titel gibt es keinen Knopf. Der Titel
-  bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll geschrieben wird.
+  Kopfzeilen-Design des Portals. Quellen sind **beide**: die Ebay-Import-Seite des Portals
+  (`/portal/ebayimport`, Tabelle `tblebaydata` – Käufername aus dem Adress-Span, Artikeltitel über
+  die Spaltenüberschrift („Artikel"/„Titel") bzw. die längste Textzelle) **und** die eBay-API
+  (alle Bestellungen der letzten 90 Tage). Das Portal allein reicht nicht, weil dort nur noch
+  nicht importierte Verkäufe stehen. Zuordnung über den Empfängernamen. Steht kein Titel in der
+  Zelle, holt der kleine **⟳-Knopf** die Titel nach; bei vorhandenem Titel gibt es keinen Knopf.
+  Der Titel bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll geschrieben wird.
   Zusätzlich gibt es in der Sammel-Leiste den Knopf **🏷 Alle Titel abrufen** für alle Zeilen der
-  Seite; der Toast danach nennt, wie viele Verkäufe aus dem Portal geladen und wie viele
-  zugeordnet wurden.
+  Seite; der Toast danach nennt, wie viele Titel je Quelle geladen und wie viele zugeordnet wurden.
+  Derselbe Abruf gleicht auch falsch als „offen" geführte Zeilen ab: Ist die zugeordnete
+  Bestellung bei eBay erfüllt und ihre dort hinterlegte Sendungsnummer identisch, wird die Zeile
+  als ✓ Gemeldet erkannt und dauerhaft ins Melde-Protokoll übernommen (z. B. wenn die Meldung
+  direkt auf ebay.de erfolgte). Die Sammel-Leiste selbst ist ein festes 3-Spalten-Grid
+  (Überschrift plus zwei Knopfreihen) – kein einzelner Knopf bricht mehr allein um.
 - **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
   Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.
 

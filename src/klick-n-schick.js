@@ -2213,7 +2213,7 @@
             type: 'button',
             className: 'sp-ebay-batch-titles',
             text: '🏷 Alle Titel abrufen',
-            title: 'Artikeltitel aus dem Portal laden: die Ebay-Import-Seite (/portal/ebayimport) wird ausgelesen und die Titel in die Tabelle nachgetragen (Zuordnung über den Empfängernamen)'
+            title: 'Artikeltitel laden: Ebay-Import-Seite des Portals (/portal/ebayimport) und eBay-API (90 Tage) werden gelesen, die Titel in die Tabelle nachgetragen (Zuordnung über den Empfängernamen). Bereits an eBay gemeldete Sendungen werden dabei erkannt.'
         });
         titlesButton.addEventListener('click', (event) => {
             if (event && event.preventDefault) event.preventDefault();
@@ -2577,45 +2577,154 @@
         return orders;
     }
 
-    /**
-     * Holt die Artikeltitel direkt aus dem Portal: die Seite /portal/ebayimport
-     * (Tabelle tblebaydata) enthält zu jedem Verkauf Käufer und Titel – ganz
-     * ohne eBay-API.
-     */
-    function refreshEbayArticleTitles() {
-        showToast('Titel werden aus dem Portal geladen (Ebay Import) …', 'info', 3000);
-        return knsPortalFetch('/portal/ebayimport')
-            .then((html) => {
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                const orders = parsePortalEbayOrders(doc);
-                if (!orders.length) {
-                    showToast(
-                        'Auf „Ebay Import“ keine Verkäufe gefunden – bitte die Seite einmal im Portal öffnen (dort läuft der Import).',
-                        'warn',
-                        6000
-                    );
+    /** Führt Portal- und API-Verkäufe zusammen (ohne doppelte Einträge). */
+    function mergeEbayOrders() {
+        const merged = [];
+        const indexByKey = new Map();
+        Array.prototype.slice.call(arguments).forEach((list) => {
+            (Array.isArray(list) ? list : []).forEach((order) => {
+                if (!order || (!order.buyer && !order.item)) return;
+                const key = order.orderId
+                    ? `id:${order.orderId}`
+                    : `name:${normalizeRecipientName(order.buyer)}|${normalizeRecipientName(order.item)}`;
+                if (indexByKey.has(key)) {
+                    const existing = merged[indexByKey.get(key)];
+                    ['orderId', 'status', 'item', 'buyer'].forEach((field) => {
+                        if (!existing[field] && order[field]) existing[field] = order[field];
+                    });
                     return;
                 }
-                addEbayArticleColumn(orders);
-                const parcels = collectEbayParcels();
-                let matched = 0;
-                parcels.forEach((parcel) => {
-                    const cell = parcel.row.querySelector('.sp-ebay-article-cell');
-                    if (cell && cell.dataset.confidence && cell.dataset.confidence !== 'none') {
-                        matched += 1;
-                    }
-                });
-                showToast(
-                    `${orders.length} Verkäufe aus dem Portal geladen · ${matched} von ${parcels.length}`
-                    + ' Paketscheinen zugeordnet (Abgleich über Empfängername)',
-                    matched > 0 ? 'success' : 'warn',
-                    5000
-                );
-            })
-            .catch((error) => {
-                const message = error && error.message ? error.message : String(error);
-                showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 6000);
+                indexByKey.set(key, merged.length);
+                merged.push({ ...order });
             });
+        });
+        return merged;
+    }
+
+    /**
+     * Erkennt als "offen" geführte Zeilen, die tatsächlich schon an eBay
+     * gemeldet wurden (z. B. direkt auf ebay.de): Die zugeordnete Bestellung
+     * ist erfüllt und ihre Sendungsnummer bei eBay deckt sich mit der der
+     * Zeile. Solche Zeilen kommen ins Melde-Protokoll (auch persistent),
+     * damit sie beim nächsten Laden als ✓ Gemeldet erscheinen.
+     */
+    async function reconcileEbayReportedFromOrders(orders) {
+        const candidates = [];
+        collectEbayParcels().forEach((parcel) => {
+            if (knsReportedEntry(parcel.trackingNumber)) return;
+            const match = matchParcelToOrders(parcel, orders);
+            if (!match.order || !match.order.orderId) return;
+            if (match.candidates.length > 1) return;
+            if (String(match.order.status || '').toUpperCase() !== 'FULFILLED') return;
+            candidates.push({ parcel, order: match.order });
+        });
+        if (!candidates.length) return 0;
+
+        const orderIds = [...new Set(candidates.map((candidate) => candidate.order.orderId))];
+        const response = await knsSendMessage({
+            type: 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS',
+            orderIds
+        });
+        if (!response || response.ok !== true || !Array.isArray(response.fulfillments)) return 0;
+
+        const byTracking = new Map();
+        response.fulfillments.forEach((fulfillment) => {
+            const key = knsNormalizeTracking(fulfillment && fulfillment.trackingNumber);
+            if (key) byTracking.set(key, fulfillment);
+        });
+
+        let reconciled = 0;
+        candidates.forEach(({ parcel, order }) => {
+            const fulfillment = byTracking.get(knsNormalizeTracking(parcel.trackingNumber));
+            if (!fulfillment || fulfillment.orderId !== order.orderId) return;
+            const entry = {
+                orderId: order.orderId,
+                trackingNumber: parcel.trackingNumber,
+                carrier: fulfillment.carrier || '',
+                fulfillmentId: fulfillment.fulfillmentId || '',
+                item: order.item || '',
+                reportedAt: fulfillment.shippedDate || new Date().toISOString(),
+                source: 'ebay-api'
+            };
+            markEbayReported(parcel.trackingNumber, entry);
+            void knsSendMessage({ type: 'SENDPILOT_EBAY_ADD_REPORTED', entry });
+            reconciled += 1;
+        });
+        return reconciled;
+    }
+
+    /**
+     * Holt die Artikeltitel aus beiden Quellen: der Ebay-Import-Seite des
+     * Portals (/portal/ebayimport, tblebaydata) und der eBay-API (alle
+     * Bestellungen der letzten 90 Tage). Das Portal allein reicht nicht:
+     * Dort stehen nur noch nicht importierte Verkäufe – bereits importierte
+     * (und damit die meisten Paketscheine dieser Seite) fehlen. Nebenbei
+     * gleicht der Abruf bereits an eBay gemeldete Sendungen ab.
+     */
+    async function refreshEbayArticleTitles() {
+        const titlesButton = document.getElementById('sp-ebay-batch-titles');
+        if (titlesButton && titlesButton.disabled) return;
+        if (titlesButton) titlesButton.disabled = true;
+        showToast('Titel werden geladen (Portal + eBay-API) …', 'info', 3000);
+        try {
+            let portalOrders = [];
+            try {
+                const html = await knsPortalFetch('/portal/ebayimport');
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                portalOrders = parsePortalEbayOrders(doc);
+            } catch (error) {
+                portalOrders = [];
+            }
+
+            let apiOrders = [];
+            let apiError = '';
+            const syncResponse = await knsSendMessage({
+                type: 'SENDPILOT_EBAY_SYNC',
+                options: { unfulfilledOnly: false, days: 90, limit: 100 }
+            });
+            if (syncResponse && syncResponse.ok === true) {
+                const cached = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+                if (cached && cached.ok && Array.isArray(cached.orders)) apiOrders = cached.orders;
+            } else {
+                apiError = (syncResponse && syncResponse.error) || 'unbekannter Fehler';
+            }
+
+            const orders = mergeEbayOrders(portalOrders, apiOrders);
+            if (!orders.length) {
+                showToast(
+                    'Keine Titel geladen: keine Verkäufe gefunden – weder auf „Ebay Import“ im Portal'
+                    + ' noch über die eBay-API' + (apiError ? ` (${apiError})` : '')
+                    + '. Bitte die Ebay-Import-Seite einmal im Portal öffnen oder die eBay-API in den Einstellungen verbinden.',
+                    'warn',
+                    7000
+                );
+                return;
+            }
+
+            addEbayArticleColumn(orders);
+            const reconciled = await reconcileEbayReportedFromOrders(orders).catch(() => 0);
+
+            const parcels = collectEbayParcels();
+            let matched = 0;
+            parcels.forEach((parcel) => {
+                const cell = parcel.row.querySelector('.sp-ebay-article-cell');
+                if (cell && cell.dataset.confidence && cell.dataset.confidence !== 'none') {
+                    matched += 1;
+                }
+            });
+            showToast(
+                `${orders.length} Titel geladen (Portal: ${portalOrders.length} · eBay-API: ${apiOrders.length})`
+                + ` · ${matched} von ${parcels.length} Paketscheinen zugeordnet (Abgleich über Empfängername)`
+                + (reconciled ? ` · ${reconciled} als bereits gemeldet erkannt` : ''),
+                matched > 0 ? 'success' : 'warn',
+                5000
+            );
+        } catch (error) {
+            const message = error && error.message ? error.message : String(error);
+            showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 6000);
+        } finally {
+            if (titlesButton) titlesButton.disabled = false;
+        }
     }
 
     function addEbayArticleColumn(orders) {
@@ -2678,11 +2787,14 @@
         const style = document.createElement('style');
         style.id = 'sp-ebay-reporting-style';
         style.textContent = `
+            /* Feste 3-Spalten-Leiste: Titelzeile + zwei Knopfreihen mit gleichen
+               Breiten. Kein verwaister Umbruch-Knopf mehr, egal wie breit das
+               Portal-Fenster ist. */
             #sp-ebay-batch-bar {
-                display: flex;
-                align-items: center;
-                flex-wrap: wrap;
-                gap: 6px 10px;
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                align-items: stretch;
+                gap: 6px;
                 margin: 6px 0 8px 0;
                 padding: 6px 10px;
                 background: #eff6ff;
@@ -2691,8 +2803,20 @@
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 font-size: 12px;
             }
-            #sp-ebay-batch-bar .sp-ebay-batch-info { font-weight: 700; color: #1e40af; flex: 0 0 auto; }
-            #sp-ebay-batch-bar button { flex: 0 0 auto; white-space: nowrap; }
+            #sp-ebay-batch-bar .sp-ebay-batch-info {
+                grid-column: 1 / -1;
+                font-weight: 700;
+                color: #1e40af;
+            }
+            #sp-ebay-batch-bar button {
+                min-width: 0;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            @media (max-width: 560px) {
+                #sp-ebay-batch-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            }
             #sp-ebay-batch-open {
                 background: #2563eb;
                 color: #fff;

@@ -407,6 +407,55 @@ function findReported(list, orderId, trackingNumber) {
             || (trackingNumber && entry.trackingNumber === trackingNumber)));
 }
 
+/** Vergleicht Sendungsnummern unabhängig von Leerzeichen/Schreibweise. */
+function reportedTrackingKey(value) {
+    return String(value == null ? '' : value).toUpperCase().replace(/[^0-9A-Z]/g, '');
+}
+
+/**
+ * Holt die bereits an eBay übermittelten Sendungsnummern zu Bestellungen
+ * (GET shipping_fulfillment). Dient dem Abgleich in der Paketscheinliste:
+ * Wurde eine Sendung außerhalb von SendPilot gemeldet (z. B. direkt auf
+ * ebay.de), kennt das lokale Melde-Protokoll sie nicht – die Fulfillments
+ * der Bestellung belegen sie aber. Fehler je Bestellung werden übersprungen.
+ */
+async function getOrderFulfillments(orderIds) {
+    const ids = [...new Set((Array.isArray(orderIds) ? orderIds : [])
+        .map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 50);
+    if (!ids.length) return [];
+
+    const { config, accessToken } = await ebayAccessToken();
+    const env = ebayEnv(config.env);
+    const results = [];
+    for (const orderId of ids) {
+        let data = {};
+        try {
+            const response = await fetch(
+                `${env.api}/sell/fulfillment/v1/order/${encodeURIComponent(orderId)}/shipping_fulfillment`,
+                { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } }
+            );
+            if (!response.ok) continue;
+            data = await response.json().catch(() => ({}));
+        } catch (error) {
+            continue;
+        }
+        const list = Array.isArray(data.fulfillments) ? data.fulfillments
+            : (Array.isArray(data.fulfillment) ? data.fulfillment
+                : (data.trackingNumber ? [data] : []));
+        list.forEach((item) => {
+            if (!item || !item.trackingNumber) return;
+            results.push({
+                orderId,
+                trackingNumber: String(item.trackingNumber),
+                carrier: item.shippingCarrierCode || '',
+                fulfillmentId: item.fulfillmentId || '',
+                shippedDate: item.shippedDate || ''
+            });
+        });
+    }
+    return results;
+}
+
 // --- Sendungsnummer an eBay melden -------------------------------------
 
 /**
@@ -701,6 +750,31 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
                 return true;
             });
             sendResponse({ ok: true, orders });
+        })().catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    // Bereits gemeldete Sendungsnummern zu Bestellungen (Abgleich "offen"-Zeilen).
+    if (message.type === 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS') {
+        getOrderFulfillments(message.orderIds)
+            .then((fulfillments) => sendResponse({ ok: true, fulfillments }))
+            .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    // Extern erkannte Meldung (z. B. per eBay-API-Abgleich) ins Protokoll übernehmen.
+    if (message.type === 'SENDPILOT_EBAY_ADD_REPORTED') {
+        (async () => {
+            const entry = message.entry || {};
+            const key = reportedTrackingKey(entry.trackingNumber);
+            if (!key) {
+                sendResponse({ ok: false, error: 'trackingNumber fehlt.' });
+                return;
+            }
+            const existing = await getReported();
+            const duplicate = existing.some((item) => reportedTrackingKey(item.trackingNumber) === key);
+            if (!duplicate) await addReported(entry);
+            sendResponse({ ok: true, added: !duplicate });
         })().catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
         return true;
     }

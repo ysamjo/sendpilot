@@ -315,7 +315,8 @@ function createHarness(options = {}) {
         createResponses = {},
         printFormat = 'a4_centered',
         portalHtml = '',
-        portalRows = []
+        portalRows = [],
+        fulfillments = []
     } = options;
 
     const fetchCalls = [];
@@ -388,6 +389,14 @@ function createHarness(options = {}) {
                 }
                 if (message.type === 'SENDPILOT_EBAY_SYNC') {
                     setTimeout(() => respond({ ok: true, count: orders.length }), 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS') {
+                    setTimeout(() => respond({ ok: true, fulfillments }), 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_EBAY_ADD_REPORTED') {
+                    setTimeout(() => respond({ ok: true, added: true }), 0);
                     return;
                 }
                 if (message.type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS') {
@@ -1266,8 +1275,8 @@ check('Leiste hat den Knopf "Alle Titel abrufen" und liest das Portal', async ()
     const cell = h.doc.querySelectorAll('.sp-ebay-article-cell')[0];
     assert.ok(cell && cell.textContent.includes('LEGO Set 12345'),
         'Portal-Titel erscheint in der Artikelspalte');
-    assert.ok(h.toasts.some((toast) => toast.msg.includes('Verkäufe aus dem Portal geladen')),
-        'Toast zeigt, wie viele Verkäufe aus dem Portal geladen wurden');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('Titel geladen') && toast.msg.includes('Portal: 1')),
+        'Toast zeigt, wie viele Titel aus dem Portal geladen wurden');
 });
 
 check('Portal-Abruf ohne Verkäufe meldet das freundlich', async () => {
@@ -1283,6 +1292,97 @@ check('Portal-Abruf ohne Verkäufe meldet das freundlich', async () => {
     await wait(40);
     assert.ok(h.toasts.some((toast) => toast.msg.includes('keine Verkäufe gefunden')),
         'Hinweis, wenn die Ebay-Import-Seite leer ist');
+});
+
+check('Alle Titel abrufen holt Titel auch aus der eBay-API, wenn das Portal leer ist', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        // Portal leer (bereits importierte Verkäufe stehen dort nicht mehr),
+        // die API liefert die Bestellung aber weiterhin.
+        portalRows: [],
+        orders: [{ orderId: '10-9', buyer: 'Celina Knäbler', item: 'LEGO API Set 4711', status: 'NOT_STARTED' }]
+    });
+
+    h.setup();
+    await wait(20);
+
+    h.doc.getElementById('sp-ebay-batch-titles').click();
+    await wait(60);
+
+    const syncMessage = h.messages.find((m) => m.type === 'SENDPILOT_EBAY_SYNC');
+    assert.ok(syncMessage, 'Alle Titel abrufen synchronisiert die eBay-API');
+    assert.strictEqual(syncMessage.options.unfulfilledOnly, false,
+        'Auch erfüllte Bestellungen werden geladen (Titel + Status)');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('eBay-API: 1')),
+        'Toast nennt die Titel aus der eBay-API');
+    assert.ok(h.fetchCalls.includes('/portal/ebayimport'), 'Portal wird weiterhin gelesen');
+});
+
+check('Bereits an eBay gemeldete Sendung wird erkannt und bleibt offen bei fremder Nummer', async () => {
+    const tracking = '01906066268814';
+    const h = createHarness({
+        rows: [{ tracking, recipient: 'Tobias Runge', dataid: '1' }],
+        orders: [{ orderId: '10-77', buyer: 'Tobias Runge', item: 'LEGO Set X', status: 'FULFILLED' }],
+        fulfillments: [{
+            orderId: '10-77',
+            trackingNumber: tracking,
+            carrier: 'DPD',
+            fulfillmentId: 'F77',
+            shippedDate: '2026-12-15T12:00:00.000Z'
+        }]
+    });
+
+    h.setup();
+    await wait(20);
+    // Passiv (gecachte Bestellungen) noch offen – erst der Abruf gleicht ab.
+    assert.ok(h.statusFor(tracking).querySelector('.sp-ebay-row-btn'), 'Vor dem Abruf offen mit Melde-Knopf');
+
+    h.doc.getElementById('sp-ebay-batch-titles').click();
+    await wait(80);
+
+    const statusCell = h.statusFor(tracking);
+    assert.ok(statusCell.querySelector('.sp-ebay-reported-badge'), 'Nach dem Abruf als gemeldet erkannt');
+    assert.strictEqual(statusCell.querySelector('.sp-ebay-row-btn'), null, 'Kein Melde-Knopf mehr');
+    const persisted = h.messages.find((m) => m.type === 'SENDPILOT_EBAY_ADD_REPORTED');
+    assert.ok(persisted, 'Erkannte Meldung wird ins Protokoll übernommen');
+    assert.strictEqual(persisted.entry.trackingNumber, tracking);
+    assert.strictEqual(persisted.entry.orderId, '10-77');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('als bereits gemeldet erkannt')),
+        'Toast nennt die erkannte Meldung');
+
+    // Erfüllte Bestellung, aber ANDERE Sendungsnummer -> Zeile bleibt offen.
+    const h2 = createHarness({
+        rows: [{ tracking: '01906066268813', recipient: 'Carlo Arachi', dataid: '1' }],
+        orders: [{ orderId: '10-78', buyer: 'Carlo Arachi', item: 'LEGO Set Y', status: 'FULFILLED' }],
+        fulfillments: [{
+            orderId: '10-78',
+            trackingNumber: '01906066260000',
+            carrier: 'DPD',
+            fulfillmentId: 'F78',
+            shippedDate: '2026-12-15T12:00:00.000Z'
+        }]
+    });
+    h2.setup();
+    await wait(20);
+    h2.doc.getElementById('sp-ebay-batch-titles').click();
+    await wait(80);
+
+    const openCell = h2.statusFor('01906066268813');
+    assert.ok(openCell.querySelector('.sp-ebay-row-btn'), 'Fremde Sendungsnummer bleibt offen');
+    assert.strictEqual(openCell.querySelector('.sp-ebay-reported-badge'), null);
+    assert.ok(!h2.messages.some((m) => m.type === 'SENDPILOT_EBAY_ADD_REPORTED'),
+        'Kein falscher Protokoll-Eintrag');
+});
+
+check('Reporting-Leiste ist ein festes Grid ohne verwaisten Umbruch-Knopf', () => {
+    const anchor = knsSource.indexOf('#sp-ebay-batch-bar {');
+    assert.ok(anchor > 0, 'Regel für die Reporting-Leiste muss existieren');
+    const block = knsSource.slice(anchor, anchor + 900);
+    assert.ok(block.includes('display: grid'), 'Leiste nutzt Grid statt Flex-Umbruch');
+    assert.ok(block.includes('grid-template-columns: repeat(3, minmax(0, 1fr))'),
+        'Drei gleich breite Spalten');
+    assert.ok(block.includes('grid-column: 1 / -1'), 'Überschrift über die ganze Breite');
+    assert.ok(block.includes('text-overflow: ellipsis'), 'Lange Knopftexte werden gekürzt statt umzubrechen');
 });
 
 check('Absender-Spalte wird ausgeblendet, Status-Spalte steht vor den PDF-Aktionen', async () => {
