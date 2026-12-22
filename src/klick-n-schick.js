@@ -1915,6 +1915,14 @@
     let knsReportedIndex = null;
     let knsReportedRequested = false;
     let knsResultOverlayTimer = null;
+    // Lokal als "verschickt" markierte Sendungsnummern (normalisierte Keys).
+    // Diese Paketscheine werden nicht mehr abgerufen, heruntergeladen oder für
+    // das eBay-Tracking-Matching vorgeschlagen – bis die Markierung aufgehoben wird.
+    let knsShippedSet = null;
+    let knsShippedRequested = false;
+    // Titel-Abruf nur einmal pro Seitenaufbau automatisch ausführen (runAll läuft
+    // bei jeder DOM-Mutation, der Abruf soll nicht bei jedem Umbau neu anfangen).
+    let knsTitlesAutoFetched = false;
 
     /**
      * Sendungsnummern werden von der Seite, aus dem Protokoll und aus eBay
@@ -2183,6 +2191,17 @@
             if (event && event.preventDefault) event.preventDefault();
             openEbayBatchModal(null);
         });
+        const shippedButton = knsCreate('button', {
+            id: 'sp-ebay-batch-ship',
+            type: 'button',
+            className: 'sp-ebay-batch-ship',
+            text: '📦 Alle als verschickt markieren',
+            title: 'Alle noch nicht an eBay gemeldeten Paketscheine dieser Seite lokal als verschickt markieren. Markierte Pakete werden nicht mehr abgerufen, heruntergeladen oder für das eBay-Tracking-Matching vorgeschlagen.'
+        });
+        shippedButton.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            void markAllEbayShipped();
+        });
         const printReportButton = knsCreate('button', {
             id: 'sp-ebay-batch-print-report',
             type: 'button',
@@ -2218,6 +2237,7 @@
         });
         bar.appendChild(info);
         bar.appendChild(button);
+        bar.appendChild(shippedButton);
         bar.appendChild(titlesButton);
         bar.appendChild(printReportButton);
         bar.appendChild(downloadButton);
@@ -2343,6 +2363,28 @@
             return;
         }
 
+        // Lokal als verschickt markiert: kein Abruf, kein Download, kein
+        // Melde-/Matching-Vorschlag mehr. Klick auf das Badge hebt es wieder auf.
+        if (knsShippedHas(parcel.trackingNumber)) {
+            const shipped = knsCreate('span', {
+                className: 'sp-ebay-shipped-badge',
+                text: '✓ Verschickt'
+            });
+            shipped.title = 'Lokal als verschickt markiert – wird nicht mehr abgerufen, heruntergeladen oder zum Melden vorgeschlagen. Klick: Markierung aufheben.';
+            shipped.setAttribute('role', 'button');
+            shipped.setAttribute('tabindex', '0');
+            const capturedRow = parcel.row;
+            const capturedLink = parcel.link;
+            shipped.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                const fresh = readParcelFromRow(capturedRow, capturedLink);
+                toggleEbayShipped(fresh.trackingNumber);
+            });
+            cell.appendChild(shipped);
+            return;
+        }
+
         const open = knsCreate('span', {
             className: 'sp-ebay-status-open',
             text: 'offen'
@@ -2460,6 +2502,19 @@
      * mehr "offen" und verschwinden sonst aus der Zuordnung).
      */
     function renderEbayArticleCell(cell, parcel, orders) {
+        // Als verschickt markierte Zeilen bekommen keine eBay-Bestellung mehr
+        // vorgeschlagen und keinen ⟳-Abruf – sie sind lokal abgeschlossen.
+        if (knsShippedHas(parcel.trackingNumber)) {
+            cell.dataset.confidence = 'shipped';
+            cell.textContent = '';
+            const shippedTitle = document.createElement('span');
+            shippedTitle.className = 'sp-ebay-article-title';
+            shippedTitle.textContent = '–';
+            cell.appendChild(shippedTitle);
+            cell.title = 'Lokal als verschickt markiert – es wird keine eBay-Bestellung mehr vorgeschlagen.';
+            return;
+        }
+
         const match = matchParcelToOrders(parcel, orders);
         const order = match.order;
         const reportedEntry = order ? null : knsReportedEntry(parcel.trackingNumber);
@@ -2608,6 +2663,8 @@
         const candidates = [];
         collectEbayParcels().forEach((parcel) => {
             if (knsReportedEntry(parcel.trackingNumber)) return;
+            // Lokal als verschickt markiert: kein automatischer eBay-Abgleich mehr.
+            if (knsShippedHas(parcel.trackingNumber)) return;
             const match = matchParcelToOrders(parcel, orders);
             if (!match.order || !match.order.orderId) return;
             if (match.candidates.length > 1) return;
@@ -2657,11 +2714,13 @@
      * (und damit die meisten Paketscheine dieser Seite) fehlen. Nebenbei
      * gleicht der Abruf bereits an eBay gemeldete Sendungen ab.
      */
-    async function refreshEbayArticleTitles() {
+    async function refreshEbayArticleTitles(options) {
+        const opts = options || {};
+        const quiet = Boolean(opts.quiet);
         const titlesButton = document.getElementById('sp-ebay-batch-titles');
         if (titlesButton && titlesButton.disabled) return;
         if (titlesButton) titlesButton.disabled = true;
-        showToast('Titel werden geladen (Portal + eBay-API) …', 'info', 3000);
+        if (!quiet) showToast('Titel werden geladen (Portal + eBay-API) …', 'info', 3000);
         try {
             let portalOrders = [];
             try {
@@ -2678,26 +2737,32 @@
                 type: 'SENDPILOT_EBAY_SYNC',
                 options: { unfulfilledOnly: false, days: 90, limit: 100 }
             });
-            if (syncResponse && syncResponse.ok === true) {
-                const cached = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-                if (cached && cached.ok && Array.isArray(cached.orders)) apiOrders = cached.orders;
-            } else {
+            if (!(syncResponse && syncResponse.ok === true)) {
                 apiError = (syncResponse && syncResponse.error) || 'unbekannter Fehler';
             }
+            // Gecachte Verkäufe immer nachladen: Ohne frischen Sync (z. B. API nicht
+            // verbunden) stehen hier zuletzt synchronisierte bzw. von der eBay-Seite
+            // erfasste Bestellungen – die Titel bleiben dann trotzdem sichtbar.
+            const cached = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+            if (cached && cached.ok && Array.isArray(cached.orders)) apiOrders = cached.orders;
 
             const orders = mergeEbayOrders(portalOrders, apiOrders);
+            // Spalte immer aufbauen: Auch ohne offene Bestellungen liefert das
+            // Melde-Protokoll Titel für bereits gemeldete Sendungen.
+            addEbayArticleColumn(orders);
             if (!orders.length) {
-                showToast(
-                    'Keine Titel geladen: keine Verkäufe gefunden – weder auf „Ebay Import“ im Portal'
-                    + ' noch über die eBay-API' + (apiError ? ` (${apiError})` : '')
-                    + '. Bitte die Ebay-Import-Seite einmal im Portal öffnen oder die eBay-API in den Einstellungen verbinden.',
-                    'warn',
-                    7000
-                );
+                if (!quiet) {
+                    showToast(
+                        'Keine Titel geladen: keine Verkäufe gefunden – weder auf „Ebay Import“ im Portal'
+                        + ' noch über die eBay-API' + (apiError ? ` (${apiError})` : '')
+                        + '. Bitte die Ebay-Import-Seite einmal im Portal öffnen oder die eBay-API in den Einstellungen verbinden.',
+                        'warn',
+                        7000
+                    );
+                }
                 return;
             }
 
-            addEbayArticleColumn(orders);
             const reconciled = await reconcileEbayReportedFromOrders(orders).catch(() => 0);
 
             const parcels = collectEbayParcels();
@@ -2708,13 +2773,15 @@
                     matched += 1;
                 }
             });
-            showToast(
-                `${orders.length} Titel geladen (Portal: ${portalOrders.length} · eBay-API: ${apiOrders.length})`
-                + ` · ${matched} von ${parcels.length} Paketscheinen zugeordnet (Abgleich über Empfängername)`
-                + (reconciled ? ` · ${reconciled} als bereits gemeldet erkannt` : ''),
-                matched > 0 ? 'success' : 'warn',
-                5000
-            );
+            if (!quiet) {
+                showToast(
+                    `${orders.length} Titel geladen (Portal: ${portalOrders.length} · eBay-API: ${apiOrders.length})`
+                    + ` · ${matched} von ${parcels.length} Paketscheinen zugeordnet (Abgleich über Empfängername)`
+                    + (reconciled ? ` · ${reconciled} als bereits gemeldet erkannt` : ''),
+                    matched > 0 ? 'success' : 'warn',
+                    5000
+                );
+            }
         } catch (error) {
             const message = error && error.message ? error.message : String(error);
             showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 6000);
@@ -2764,17 +2831,6 @@
                 invalidateTableWidths(table);
             }
         });
-    }
-
-    /** Liest die gecachten eBay-Verkäufe ohne frischen API-Call. */
-    function loadEbayArticleOrders() {
-        knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' })
-            .then((response) => {
-                if (response && response.ok && Array.isArray(response.orders)) {
-                    addEbayArticleColumn(response.orders);
-                }
-            })
-            .catch(() => {});
     }
 
     function ensureEbayReportingStyle() {
@@ -2865,11 +2921,25 @@
                 background: #a5f3fc;
                 cursor: not-allowed;
             }
+            #sp-ebay-batch-ship {
+                background: #334155;
+                color: #fff;
+                border: 0;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            #sp-ebay-batch-ship:disabled {
+                background: #94a3b8;
+                cursor: not-allowed;
+            }
             .sp-ebay-row-btn {
                 margin-left: 6px;
                 background: #f1f5f9;
-                border: 1px solid #93c5fd;
-                color: #1d4ed8;
+                border: 1px solid #cbd5e1;
+                color: #334155;
                 border-radius: 4px;
                 padding: 1px 6px;
                 font-size: 11px;
@@ -2878,10 +2948,11 @@
                 vertical-align: middle;
             }
             /* Sendungsnummer + Badge in einer Zeile: die Nummer wird gekürzt,
-               das ✓ eBay bleibt immer vollständig sichtbar. Bewusst kein Flex auf
+               das ✓ bleibt immer vollständig sichtbar. Bewusst kein Flex auf
                der Zelle – das bricht bei table-layout: fixed die Spaltenbreite. */
             td.tdoverflow:has(> .sp-ebay-reported-badge) > span[title],
-            td.tdoverflow:has(> .sp-ebay-row-btn) > span[title] {
+            td.tdoverflow:has(> .sp-ebay-row-btn) > span[title],
+            td.tdoverflow:has(> .sp-ebay-shipped-badge) > span[title] {
                 display: inline-block;
                 vertical-align: middle;
                 max-inline-size: calc(100% - 58px);
@@ -2894,15 +2965,31 @@
                 align-items: center;
                 gap: 3px;
                 margin-left: 6px;
-                background: #dcfce7;
-                border: 1px solid #86efac;
-                color: #15803d;
+                background: #e2e8f0;
+                border: 1px solid #cbd5e1;
+                color: #334155;
                 border-radius: 4px;
                 padding: 1px 6px;
                 font-size: 11px;
                 font-weight: 700;
                 vertical-align: middle;
             }
+            .sp-ebay-shipped-badge {
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                margin-left: 6px;
+                background: #e2e8f0;
+                border: 1px solid #94a3b8;
+                color: #475569;
+                border-radius: 4px;
+                padding: 1px 6px;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-align: middle;
+                cursor: pointer;
+            }
+            .sp-ebay-shipped-badge:hover { background: #f1f5f9; }
             .sp-ebay-article-cell {
                 overflow: hidden;
                 white-space: nowrap;
@@ -2949,11 +3036,7 @@
             .sp-ebay-status-open {
                 display: inline-flex;
                 align-items: center;
-                background: #fef3c7;
-                border: 1px solid #fcd34d;
-                color: #b45309;
-                border-radius: 4px;
-                padding: 1px 6px;
+                color: #64748b;
                 font-size: 11px;
                 font-weight: 600;
                 vertical-align: middle;
@@ -3032,47 +3115,47 @@
             }
             #sp-ebay-batch-modal .sp-ebay-modal-row {
                 display: grid;
-                grid-template-columns: 20px minmax(0, 1.1fr) 78px minmax(0, 1.6fr) 78px;
+                grid-template-columns: 20px minmax(0, 1.1fr) 90px minmax(0, 1.6fr) auto;
                 gap: 6px;
                 align-items: center;
                 min-width: 0;
-                padding: 8px;
-                border: 1px solid #e5e7eb;
-                border-radius: 6px;
-                background: #f8fafc;
+                padding: 4px 8px;
+                border: 1px solid #e2e8f0;
+                border-radius: 4px;
+                background: #fff;
             }
-            #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="exact"] { border-color: #86efac; }
-            #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="ambiguous"],
-            #sp-ebay-batch-modal .sp-ebay-modal-row[data-confidence="fuzzy"] { border-color: #fcd34d; }
-            #sp-ebay-batch-modal .sp-ebay-row-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow: hidden; }
-            #sp-ebay-batch-modal .sp-ebay-row-tracking { font-weight: 700; overflow-wrap: anywhere; }
-            #sp-ebay-batch-modal .sp-ebay-row-recipient { color: #334155; overflow-wrap: anywhere; }
-            #sp-ebay-batch-modal .sp-ebay-row-date { color: #94a3b8; font-size: 11px; overflow-wrap: anywhere; }
+            #sp-ebay-batch-modal .sp-ebay-row-info {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                min-width: 0;
+                overflow: hidden;
+                white-space: nowrap;
+            }
+            #sp-ebay-batch-modal .sp-ebay-row-tracking {
+                font-weight: 700;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            #sp-ebay-batch-modal .sp-ebay-row-recipient {
+                color: #64748b;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
             #sp-ebay-batch-modal select { font-size: 11px; padding: 3px; border: 1px solid #cbd5e1; border-radius: 4px; min-width: 0; max-width: 100%; }
             #sp-ebay-batch-modal .sp-ebay-row-status {
                 font-size: 11px;
                 font-weight: 600;
+                color: #334155;
                 min-width: 0;
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
             }
-            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="exact"],
-            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="success"] { color: #15803d; }
-            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="warn"] { color: #b45309; }
             #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="error"] { color: #b91c1c; }
-            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="pending"] { color: #2563eb; }
-            #sp-ebay-batch-modal .sp-ebay-order-preview {
-                grid-column: 2 / -1;
-                min-width: 0;
-                overflow-wrap: anywhere;
-                font-size: 11px;
-                color: #475569;
-                background: #fff;
-                border: 1px dashed #cbd5e1;
-                border-radius: 4px;
-                padding: 4px 6px;
-            }
+            #sp-ebay-batch-modal .sp-ebay-row-status[data-kind="pending"] { color: #64748b; }
             #sp-ebay-batch-modal .sp-ebay-batch-footer {
                 display: flex;
                 align-items: center;
@@ -3327,6 +3410,8 @@
         const parcels = collectEbayParcels().filter((parcel) => {
             if (printedSet && !printedSet.has(parcel.trackingNumber)) return false;
             if (focusTracking) return parcel.trackingNumber === focusTracking;
+            // Lokal als verschickt markiert: kein Melde-/Matching-Vorschlag mehr.
+            if (knsShippedHas(parcel.trackingNumber)) return false;
             return !knsReportedHas(knsReportedIndex, parcel.trackingNumber);
         });
 
@@ -3385,17 +3470,15 @@
         });
 
         const info = knsCreate('div', { className: 'sp-ebay-row-info' });
+        // Einzeilig: Sendungsnummer · Empfänger · Datum in einer Zeile.
         info.appendChild(knsCreate('span', {
             className: 'sp-ebay-row-tracking',
             text: parcel.trackingNumber
         }));
+        const details = [parcel.recipient, parcel.date].filter(Boolean).join(' · ');
         info.appendChild(knsCreate('span', {
             className: 'sp-ebay-row-recipient',
-            text: parcel.recipient || '–'
-        }));
-        info.appendChild(knsCreate('span', {
-            className: 'sp-ebay-row-date',
-            text: parcel.date || ''
+            text: details || '–'
         }));
 
         const carrierSelect = knsCreate('select', {
@@ -3439,13 +3522,7 @@
         });
         status.dataset.kind = badge.kind;
 
-        const previewSource = orders.find((order) => (order.orderId || '') === selectedOrderId) || null;
-        const preview = knsCreate('div', { className: 'sp-ebay-order-preview' });
-        renderOrderPreview(preview, previewSource);
-
         orderSelect.addEventListener('change', () => {
-            const chosen = orders.find((order) => (order.orderId || '') === orderSelect.value) || null;
-            renderOrderPreview(preview, chosen);
             updateEbayModalFooter(modal);
         });
         check.addEventListener('change', () => {
@@ -3457,7 +3534,6 @@
         element.appendChild(carrierSelect);
         element.appendChild(orderSelect);
         element.appendChild(status);
-        element.appendChild(preview);
 
         return {
             element,
@@ -3465,7 +3541,6 @@
             check,
             carrierSelect,
             orderSelect,
-            preview,
             status,
             match
         };
@@ -3475,32 +3550,6 @@
         if (confidence === 'exact') return { text: '✓ Eindeutig', kind: 'exact' };
         if (confidence === 'ambiguous' || confidence === 'fuzzy') return { text: '⚠ Prüfen', kind: 'warn' };
         return { text: '– Offen', kind: 'none' };
-    }
-
-    function renderOrderPreview(container, order) {
-        container.textContent = '';
-        if (!order) {
-            container.appendChild(knsCreate('div', {
-                className: 'sp-ebay-preview-empty',
-                text: 'Keine Bestellung ausgewählt'
-            }));
-            return;
-        }
-        const quantity = order.quantity != null ? order.quantity : 1;
-        container.appendChild(knsCreate('div', {
-            className: 'sp-ebay-preview-item',
-            text: `Artikel: ${order.item || '–'} (${quantity})`
-        }));
-        const address = [
-            order.buyer,
-            order.street,
-            [order.zip, order.city].filter(Boolean).join(' '),
-            order.country
-        ].filter(Boolean).join(', ');
-        container.appendChild(knsCreate('div', {
-            className: 'sp-ebay-preview-address',
-            text: address || '–'
-        }));
     }
 
     function updateEbayModalFooter(modal) {
@@ -3706,6 +3755,77 @@
         });
     }
 
+    // --- 12.5.1 Lokal als "verschickt" markieren --------------------------
+
+    function knsShippedHas(trackingNumber) {
+        if (!knsShippedSet) return false;
+        const key = knsNormalizeTracking(trackingNumber);
+        return Boolean(key) && knsShippedSet.has(key);
+    }
+
+    function loadEbayShipped() {
+        if (knsShippedRequested) return;
+        knsShippedRequested = true;
+        knsSendMessage({ type: 'SENDPILOT_EBAY_GET_SHIPPED' }).then((response) => {
+            if (response && response.ok && Array.isArray(response.shipped)) {
+                knsShippedSet = new Set(response.shipped.map(knsNormalizeTracking).filter(Boolean));
+                annotateEbayRows();
+                return;
+            }
+            // Fehlversuch: beim nächsten Start erneut versuchen.
+            knsShippedRequested = false;
+        });
+    }
+
+    /** Persistiert den kompletten "verschickt"-Set im Hintergrund-Service. */
+    function persistEbayShipped() {
+        const trackings = knsShippedSet ? Array.from(knsShippedSet) : [];
+        return knsSendMessage({ type: 'SENDPILOT_EBAY_SET_SHIPPED', trackings });
+    }
+
+    /**
+     * Markiert alle noch offenen Paketscheine der Seite als verschickt.
+     * Danach tauchen sie in keinem Abruf, Download oder Melde-/Matching-Vorschlag
+     * mehr auf. Die Markierung ist lokal und lässt sich pro Zeile aufheben.
+     */
+    function markAllEbayShipped() {
+        const parcels = collectEbayParcels().filter((parcel) =>
+            !knsReportedHas(knsReportedIndex, parcel.trackingNumber)
+            && !knsShippedHas(parcel.trackingNumber));
+        if (!parcels.length) {
+            showToast('Keine offenen Paketscheine zum Markieren – alle sind bereits gemeldet oder als verschickt markiert.', 'info', 4500);
+            return Promise.resolve();
+        }
+        if (!knsShippedSet) knsShippedSet = new Set();
+        parcels.forEach((parcel) => knsShippedSet.add(knsNormalizeTracking(parcel.trackingNumber)));
+        annotateEbayRows();
+        const summary = `${parcels.length} Paketschein(e) als verschickt markiert`;
+        return persistEbayShipped()
+            .then(() => {
+                showToast(`✓ ${summary} – werden nicht mehr abgerufen, heruntergeladen oder zum Melden vorgeschlagen.`, 'success', 5000);
+            })
+            .catch((error) => {
+                const reason = error && error.message ? error.message : String(error);
+                showToast(`${summary} – Persistieren fehlgeschlagen: ${reason}`, 'warn', 5000);
+            });
+    }
+
+    /** Schaltet die "verschickt"-Markierung einer einzelnen Zeile um. */
+    function toggleEbayShipped(trackingNumber) {
+        const key = knsNormalizeTracking(trackingNumber);
+        if (!key) return;
+        if (!knsShippedSet) knsShippedSet = new Set();
+        const nowShipped = !knsShippedSet.has(key);
+        if (nowShipped) knsShippedSet.add(key);
+        else knsShippedSet.delete(key);
+        annotateEbayRows();
+        knsSendMessage({
+            type: 'SENDPILOT_EBAY_SET_SHIPPED',
+            trackings: [trackingNumber],
+            shipped: nowShipped
+        }).catch(() => {});
+    }
+
     // --- 12.6 FEATURE: Alle neuen Paketscheine drucken (Batch-Druck) ---
 
     /**
@@ -3716,7 +3836,9 @@
      */
     function selectNewEbayParcels(reportedIndex) {
         const index = reportedIndex || knsReportedIndex;
-        return collectEbayParcels().filter((parcel) => !knsReportedHas(index, parcel.trackingNumber));
+        return collectEbayParcels().filter((parcel) =>
+            !knsReportedHas(index, parcel.trackingNumber)
+            && !knsShippedHas(parcel.trackingNumber));
     }
 
     /**
@@ -3922,7 +4044,13 @@
         insertEbayStatusHeader();
         annotateEbayRows();
         loadEbayReportedBadges();
-        loadEbayArticleOrders();
+        loadEbayShipped();
+        // Titel automatisch abrufen (Portal + eBay-API), einmal pro Seitenaufbau –
+        // ohne Toast-Spam, damit die Artikelspalte direkt gefüllt ist.
+        if (!knsTitlesAutoFetched) {
+            knsTitlesAutoFetched = true;
+            void refreshEbayArticleTitles({ quiet: true });
+        }
     }
 
     // --- 13. FEATURE: Vom Warenkorb automatisch zur Kasse weiterleiten ---

@@ -311,6 +311,7 @@ function createHarness(options = {}) {
         rows = [],
         reported = [],
         orders = [],
+        shipped = [],
         fetchError = null,
         createResponses = {},
         printFormat = 'a4_centered',
@@ -367,9 +368,11 @@ function createHarness(options = {}) {
     const printedBlobs = [];
     const processedModes = [];
     const createCalls = [];
+    const shippedCalls = [];
     let createCounter = 0;
     let activeCreates = 0;
     let maxActiveCreates = 0;
+    let shippedList = Array.isArray(shipped) ? shipped.slice() : [];
 
     const extension = {
         runtime: {
@@ -397,6 +400,24 @@ function createHarness(options = {}) {
                 }
                 if (message.type === 'SENDPILOT_EBAY_ADD_REPORTED') {
                     setTimeout(() => respond({ ok: true, added: true }), 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_EBAY_GET_SHIPPED') {
+                    setTimeout(() => respond({ ok: true, shipped: shippedList }), 0);
+                    return;
+                }
+                if (message.type === 'SENDPILOT_EBAY_SET_SHIPPED') {
+                    shippedCalls.push(message);
+                    const keys = (Array.isArray(message.trackings) ? message.trackings : [])
+                        .map((nr) => String(nr == null ? '' : nr).toUpperCase().replace(/[^0-9A-Z]/g, ''))
+                        .filter(Boolean);
+                    const set = new Set(shippedList.map((nr) => String(nr).toUpperCase().replace(/[^0-9A-Z]/g, '')));
+                    keys.forEach((key) => {
+                        if (message.shipped === false) set.delete(key);
+                        else set.add(key);
+                    });
+                    shippedList = [...set];
+                    setTimeout(() => respond({ ok: true, shipped: shippedList }), 0);
                     return;
                 }
                 if (message.type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS') {
@@ -514,6 +535,8 @@ function createHarness(options = {}) {
         'this.printNewEbayLabels = printNewEbayLabels;\n' +
         'this.printAndReportNewEbayLabels = printAndReportNewEbayLabels;\n' +
         'this.markEbayReported = markEbayReported;\n' +
+        'this.markAllEbayShipped = markAllEbayShipped;\n' +
+        'this.toggleEbayShipped = toggleEbayShipped;\n' +
         'this.downloadNewEbayLabels = downloadNewEbayLabels;\n',
         sandbox
     );
@@ -530,7 +553,9 @@ function createHarness(options = {}) {
         processedModes,
         scheduledTimers,
         createCalls,
+        shippedCalls,
         get maxActiveCreates() { return maxActiveCreates; },
+        get shippedList() { return shippedList.slice(); },
         setup: () => sandbox.setupEbayReporting(),
         rowFor: (tracking) => doc.querySelectorAll('a.openpdf[dataid]')
             .find((link) => {
@@ -731,9 +756,14 @@ check('Modal hakt nur eindeutige Treffer vorab an, Fuzzy/Offen bleiben offen', a
     assert.strictEqual(fuzzyRow.querySelector('.sp-ebay-order-select').value, 'B');
     assert.strictEqual(noneRow.querySelector('.sp-ebay-order-select').value, '');
 
-    const preview = exactRow.querySelector('.sp-ebay-order-preview');
-    assert.ok(preview.textContent.includes('LEGO Set'));
-    assert.ok(preview.textContent.includes('Hauptstr. 1'));
+    // Einzeilig und ruhig: keine Vorschauzeile und keine separate Datumszeile,
+    // der Artikel steht direkt im Bestell-Dropdown.
+    assert.strictEqual(exactRow.querySelector('.sp-ebay-order-preview'), null);
+    assert.strictEqual(exactRow.querySelector('.sp-ebay-row-date'), null);
+    const chosenOption = exactRow.querySelector('.sp-ebay-order-select option[value="A"]');
+    assert.ok(chosenOption && chosenOption.textContent.includes('LEGO Set'));
+    assert.ok(exactRow.querySelector('.sp-ebay-row-info').textContent.includes('Celina Knäbler'),
+        'Empfänger steht in derselben Zeile wie die Sendungsnummer');
 });
 
 check('Bei fehlender eBay-Konfiguration erscheinen Meldung und Einstellungen-Button', async () => {
@@ -1340,7 +1370,7 @@ check('Alle Titel abrufen holt Titel auch aus der eBay-API, wenn das Portal leer
     assert.ok(h.fetchCalls.includes('/portal/ebayimport'), 'Portal wird weiterhin gelesen');
 });
 
-check('Bereits an eBay gemeldete Sendung wird erkannt und bleibt offen bei fremder Nummer', async () => {
+check('Bereits an eBay gemeldete Sendung wird automatisch erkannt, fremde Nummer bleibt offen', async () => {
     const tracking = '01906066268814';
     const h = createHarness({
         rows: [{ tracking, recipient: 'Tobias Runge', dataid: '1' }],
@@ -1354,23 +1384,17 @@ check('Bereits an eBay gemeldete Sendung wird erkannt und bleibt offen bei fremd
         }]
     });
 
+    // Der Abruf läuft automatisch beim Seitenaufbau (kein Klick nötig).
     h.setup();
-    await wait(20);
-    // Passiv (gecachte Bestellungen) noch offen – erst der Abruf gleicht ab.
-    assert.ok(h.statusFor(tracking).querySelector('.sp-ebay-row-btn'), 'Vor dem Abruf offen mit Melde-Knopf');
-
-    h.doc.getElementById('sp-ebay-batch-titles').click();
     await wait(80);
 
     const statusCell = h.statusFor(tracking);
-    assert.ok(statusCell.querySelector('.sp-ebay-reported-badge'), 'Nach dem Abruf als gemeldet erkannt');
+    assert.ok(statusCell.querySelector('.sp-ebay-reported-badge'), 'Automatisch als gemeldet erkannt');
     assert.strictEqual(statusCell.querySelector('.sp-ebay-row-btn'), null, 'Kein Melde-Knopf mehr');
     const persisted = h.messages.find((m) => m.type === 'SENDPILOT_EBAY_ADD_REPORTED');
     assert.ok(persisted, 'Erkannte Meldung wird ins Protokoll übernommen');
     assert.strictEqual(persisted.entry.trackingNumber, tracking);
     assert.strictEqual(persisted.entry.orderId, '10-77');
-    assert.ok(h.toasts.some((toast) => toast.msg.includes('als bereits gemeldet erkannt')),
-        'Toast nennt die erkannte Meldung');
 
     // Erfüllte Bestellung, aber ANDERE Sendungsnummer -> Zeile bleibt offen.
     const h2 = createHarness({
@@ -1385,8 +1409,6 @@ check('Bereits an eBay gemeldete Sendung wird erkannt und bleibt offen bei fremd
         }]
     });
     h2.setup();
-    await wait(20);
-    h2.doc.getElementById('sp-ebay-batch-titles').click();
     await wait(80);
 
     const openCell = h2.statusFor('01906066268813');
@@ -1494,30 +1516,30 @@ check('Titel-Knopf nur ohne Titel, Titel kommen aus API oder Melde-Protokoll', a
     assert.strictEqual(matchedCell.querySelector('.sp-ebay-title-btn'), null,
         'Bei zugeordnetem Titel gibt es keinen Abruf-Knopf');
 
-    // 3) Kein Titel → Knopf da, Klick lädt aus dem Portal nach
+    // 3) Kein Titel → Knopf da, Klick ruft den Abruf erneut an
     const hOpen = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Niemand Bekannt', dataid: '1' }],
-        portalRows: [{ buyer: 'Niemand Bekannt', item: 'LEGO Minecraft 21265' }]
+        portalRows: [],
+        orders: []
     });
     hOpen.setup();
     await wait(20);
-    // Spalte existiert (gecachte Bestellungen vorhanden), aber kein Treffer für diese Zeile
+    // Automatischer Abruf fand nichts → Spalte manuell anlegen (ohne Treffer).
     hOpen.sandbox.addEbayArticleColumn([{ orderId: '10-x', buyer: 'Fremder Käufer', item: 'Anderes Set' }]);
     const openCell = hOpen.doc.querySelectorAll('.sp-ebay-article-cell')[0];
     assert.ok(openCell, 'Auch ohne Treffer gibt es eine Artikelzelle');
     const reloadButton = openCell.querySelector('.sp-ebay-title-btn');
     assert.ok(reloadButton, 'Ohne Titel braucht es den Abruf-Knopf');
 
+    const callsBefore = hOpen.fetchCalls.length;
     reloadButton.click();
     await wait(40);
 
-    const updatedCell = hOpen.doc.querySelectorAll('.sp-ebay-article-cell')[0];
-    assert.ok(updatedCell.textContent.includes('LEGO Minecraft 21265'),
-        'Aus dem Portal nachgeladener Titel erscheint in der Zelle');
-    assert.strictEqual(updatedCell.querySelector('.sp-ebay-title-btn'), null,
-        'Nach erfolgreichem Laden verschwindet der Knopf');
-    assert.ok(hOpen.fetchCalls.includes('/portal/ebayimport'),
-        'Titel werden aus der Ebay-Import-Seite nachgeladen');
+    assert.ok(hOpen.fetchCalls.length > callsBefore, '⟳ löst einen erneuten Abruf aus');
+    assert.ok(hOpen.fetchCalls.slice(callsBefore).includes('/portal/ebayimport'),
+        'Titel werden aus der Ebay-Import-Seite erneut abgerufen');
+    assert.ok(hOpen.doc.querySelectorAll('.sp-ebay-article-cell')[0].querySelector('.sp-ebay-title-btn'),
+        'Ohne neuen Titel bleibt der Abruf-Knopf erhalten');
 });
 
 check('Ohne gecachte eBay-Verkäufe erscheint keine Artikelspalte', async () => {
@@ -1573,6 +1595,153 @@ check('Artikelspalte ergänzt auch die Kopfzeile der Paketscheinliste', () => {
     assert.ok(added.textContent.includes('Artikel'));
     const headerCells = headerRow.children;
     assert.strictEqual(headerCells[headerCells.length - 1].textContent, 'PDF', 'PDF bleibt letzte Spalte');
+});
+
+// --- Titel automatisch abrufen -------------------------------------------
+
+check('Titel werden beim Seitenaufbau automatisch abgerufen (ohne Klick, ohne Toast-Spam)', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        orders: [{ orderId: '10-9', buyer: 'Celina Knäbler', item: 'LEGO Auto Set 4711' }]
+    });
+
+    h.setup();
+    await wait(60);
+
+    assert.ok(h.fetchCalls.includes('/portal/ebayimport'),
+        'Portal wird ohne Klick gelesen');
+    assert.ok(h.messages.some((m) => m.type === 'SENDPILOT_EBAY_SYNC'),
+        'eBay-API wird ohne Klick synchronisiert');
+    const cell = h.doc.querySelectorAll('.sp-ebay-article-cell')[0];
+    assert.ok(cell && cell.textContent.includes('LEGO Auto Set 4711'),
+        'Titel erscheint automatisch in der Artikelspalte');
+    assert.ok(!h.toasts.some((toast) => toast.msg.includes('Titel werden geladen')),
+        'Kein Lade- und kein Zusammenfassungs-Toast beim automatischen Abruf');
+});
+
+// --- Alle als verschickt markieren ----------------------------------------
+
+check('Sammel-Leiste hat den Knopf "Alle als verschickt markieren"', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
+    });
+
+    h.setup();
+    await wait(20);
+
+    const button = h.doc.getElementById('sp-ebay-batch-ship');
+    assert.ok(button, 'Verschickt-Knopf muss in der Sammel-Leiste existieren');
+    assert.ok(button.textContent.includes('als verschickt markieren'));
+    assert.ok(button.title.includes('nicht mehr abgerufen'), 'Tooltip erklärt die Wirkung');
+});
+
+check('Alle als verschickt markieren setzt das Badge und persistiert über die Extension', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ]
+    });
+
+    h.setup();
+    await wait(20);
+    await h.sandbox.markAllEbayShipped();
+    await wait(20);
+
+    assert.strictEqual(h.doc.querySelectorAll('.sp-ebay-shipped-badge').length, 2,
+        'Beide offenen Zeilen tragen das Verschickt-Badge');
+    assert.strictEqual(h.doc.querySelectorAll('.sp-ebay-row-btn').length, 0,
+        'Kein Melde-Knopf mehr für verschickte Zeilen');
+    assert.ok(h.shippedCalls.some((msg) => msg.type === 'SENDPILOT_EBAY_SET_SHIPPED'),
+        'Markierung wird im Hintergrund persistiert');
+    assert.ok(h.toasts.some((toast) => toast.msg.includes('als verschickt markiert')));
+    assert.ok(h.shippedList.includes('01906066268541'), 'Normalisierte Nummer gespeichert');
+});
+
+check('Verschickt markierte Sendungen fallen aus Download und Melde-Dialog heraus', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '2' }
+        ],
+        orders: [
+            { orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Set', quantity: 1 },
+            { orderId: 'B', buyer: 'Andreas Stegmann', item: 'LEGO Figur', quantity: 1 }
+        ],
+        shipped: ['1234567890123456']
+    });
+
+    h.setup();
+    await wait(20);
+
+    // Download: nur die nicht verschickte Zeile
+    const parcels = h.sandbox.selectNewEbayParcels();
+    assert.deepStrictEqual(Array.from(parcels, (p) => p.trackingNumber), ['01906066268541'],
+        'Verschickte Sendung wird nicht heruntergeladen');
+
+    // Melde-Dialog: nur die nicht verschickte Zeile erscheint
+    h.doc.getElementById('sp-ebay-batch-open').click();
+    await wait(20);
+    const rows = h.doc.querySelectorAll('.sp-ebay-modal-row');
+    assert.strictEqual(rows.length, 1, 'Verschickte Sendung wird nicht zum Matching vorgeschlagen');
+    assert.strictEqual(rows[0].dataset.tracking, '01906066268541');
+
+    // Artikelspalte: keine eBay-Bestellung mehr vorgeschlagen, kein ⟳-Abruf
+    const cells = Array.from(h.doc.querySelectorAll('.sp-ebay-article-cell'));
+    const shippedCell = cells.find((cell) => cell.closest('tr').dataset
+        && cell.closest('tr') === h.rowFor('1234567890123456').closest('tr'));
+    assert.ok(shippedCell && shippedCell.dataset.confidence === 'shipped',
+        'Verschickte Zeile bekommt keinen Bestellvorschlag');
+    assert.strictEqual(shippedCell.querySelector('.sp-ebay-title-btn'), null);
+    assert.strictEqual(shippedCell.textContent.trim(), '–');
+});
+
+check('Verschickt-Markierung lässt sich per Klick auf das Badge aufheben', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }],
+        shipped: ['01906066268541']
+    });
+
+    h.setup();
+    await wait(20);
+
+    const badge = h.statusFor('01906066268541').querySelector('.sp-ebay-shipped-badge');
+    assert.ok(badge, 'Bereits markierte Zeile zeigt ✓ Verschickt');
+
+    badge.click();
+    await wait(20);
+
+    const cell = h.statusFor('01906066268541');
+    assert.strictEqual(cell.querySelector('.sp-ebay-shipped-badge'), null,
+        'Markierung ist aufgehoben');
+    assert.ok(cell.querySelector('.sp-ebay-row-btn'), 'Zeile ist wieder offen mit Melde-Knopf');
+    assert.ok(h.shippedCalls.some((msg) => msg.shipped === false),
+        'Entfernen wird im Hintergrund persistiert');
+});
+
+check('Automatischer eBay-Abgleich überspringt verschickt markierte Sendungen', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Tobias Runge', dataid: '1' }],
+        orders: [{ orderId: '10-77', buyer: 'Tobias Runge', item: 'LEGO Set X', status: 'FULFILLED' }],
+        fulfillments: [{
+            orderId: '10-77',
+            trackingNumber: '01906066268541',
+            carrier: 'DPD',
+            fulfillmentId: 'F77',
+            shippedDate: '2026-12-15T12:00:00.000Z'
+        }],
+        shipped: ['01906066268541']
+    });
+
+    h.setup();
+    await wait(80);
+
+    const cell = h.statusFor('01906066268541');
+    assert.ok(cell.querySelector('.sp-ebay-shipped-badge'),
+        'Verschickte Zeile bleibt verschickt statt automatisch "Gemeldet"');
+    assert.strictEqual(cell.querySelector('.sp-ebay-reported-badge'), null);
+    assert.ok(!h.messages.some((m) => m.type === 'SENDPILOT_EBAY_ADD_REPORTED'),
+        'Kein automatischer Protokoll-Eintrag für verschickte Sendung');
 });
 
 // ---------------------------------------------------------------------------

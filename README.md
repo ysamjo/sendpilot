@@ -76,14 +76,21 @@ dort ist die Übergabe über die eBay-Seite bzw. die API der Weg.
 
 ### Sammel-Aktionen auf „Meine Paketscheine"
 
-Über der Tabelle erscheint eine Leiste mit drei Aktionen für die noch nicht an eBay gemeldeten Paketscheine:
-**Offene an eBay melden**, **🖨️+📦 Drucken & melden**
-(druckt alle neuen und übergibt genau diese Sendungsnummern direkt an den Melde-Dialog – zwei Klicks weniger)
-und **Alle neuen herunterladen** (ein zusammengeführtes PDF `Paketscheine_alle_neu_A4.pdf` bzw. `_A6.pdf`).
+Über der Tabelle erscheint eine Leiste mit Aktionen für die noch nicht an eBay gemeldeten Paketscheine:
+**Offene an eBay melden**, **📦 Alle als verschickt markieren**,
+**🖨️+📦 Drucken & melden**
+(druckt alle neuen und übergibt genau diese Sendungsnummern direkt an den Melde-Dialog – zwei Klicks weniger),
+**⬇ Alle neuen herunterladen** (ein zusammengeführtes PDF `Paketscheine_alle_neu_A4.pdf` bzw. `_A6.pdf`)
+und **🏷 Alle Titel abrufen**.
 Der Download nutzt das in *Einstellungen → Klick-n-Schick PowerTools → Druckformat* gewählte Format –
-A4 zentriert oder A6-Thermo. Download und Kombi-Knopf sind auf noch nicht gemeldete
-Sendungen begrenzt. Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
+A4 zentriert oder A6-Thermo. Download, Kombi-Knopf und Melde-Dialog sind auf noch nicht gemeldete
+Sendungen begrenzt; **Alle als verschickt markieren** betrifft die offenen Zeilen der Seite.
+Leiste und Melde-Dialog brechen bei vielen Buttons bzw. langen Texten um;
 die Zeilenliste bleibt scrollbar, während der Bestätigen-Button immer sichtbar bleibt.
+
+Der Melde-Dialog ist bewusst **einzeilig und ruhig**: pro Paketschein eine Zeile mit
+Sendungsnummer · Empfänger · Datum, Versanddienstleister und Bestell-Dropdown – ohne farbige
+Rahmen und ohne Vorschaublock. Der Artikel steht direkt im Bestell-Dropdown.
 
 Die Tabelle wird außerdem um zwei Spalten ergänzt:
 
@@ -92,18 +99,25 @@ Die Tabelle wird außerdem um zwei Spalten ergänzt:
   (`/portal/ebayimport`, Tabelle `tblebaydata` – Käufername aus dem Adress-Span, Artikeltitel über
   die Spaltenüberschrift („Artikel"/„Titel") bzw. die längste Textzelle) **und** die eBay-API
   (alle Bestellungen der letzten 90 Tage). Das Portal allein reicht nicht, weil dort nur noch
-  nicht importierte Verkäufe stehen. Zuordnung über den Empfängernamen. Steht kein Titel in der
-  Zelle, holt der kleine **⟳-Knopf** die Titel nach; bei vorhandenem Titel gibt es keinen Knopf.
-  Der Titel bleibt auch nach dem Melden erhalten, weil er mit ins Melde-Protokoll geschrieben wird.
-  Zusätzlich gibt es in der Sammel-Leiste den Knopf **🏷 Alle Titel abrufen** für alle Zeilen der
-  Seite; der Toast danach nennt, wie viele Titel je Quelle geladen und wie viele zugeordnet wurden.
-  Derselbe Abruf gleicht auch falsch als „offen" geführte Zeilen ab: Ist die zugeordnete
-  Bestellung bei eBay erfüllt und ihre dort hinterlegte Sendungsnummer identisch, wird die Zeile
-  als ✓ Gemeldet erkannt und dauerhaft ins Melde-Protokoll übernommen (z. B. wenn die Meldung
-  direkt auf ebay.de erfolgte). Die Sammel-Leiste selbst ist ein festes 2-Spalten-Grid
-  (Überschrift plus zwei Knopfreihen) – kein einzelner Knopf bricht mehr allein um.
-- **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet** (grün, Datum/Order-ID im
-  Tooltip) oder **offen** plus **melden**-Knopf für genau diese Zeile.
+  nicht importierte Verkäufe stehen. Zuordnung über den Empfängernamen. Die Titel werden beim
+  Öffnen der Seite **automatisch abgerufen** (Portal + eBay-API, ohne Toast-Spam); der kleine
+  **⟳-Knopf** in einer Zelle und der Leisten-Knopf **🏷 Alle Titel abrufen** laden bei Bedarf neu.
+  Steht in der Zelle schon ein Titel, gibt es keinen Knopf. Der Titel bleibt auch nach dem Melden
+  erhalten, weil er mit ins Melde-Protokoll geschrieben wird. Der Abruf gleicht auch falsch als
+  „offen" geführte Zeilen ab: Ist die zugeordnete Bestellung bei eBay erfüllt und ihre dort
+  hinterlegte Sendungsnummer identisch, wird die Zeile als ✓ Gemeldet erkannt und dauerhaft ins
+  Melde-Protokoll übernommen (z. B. wenn die Meldung direkt auf ebay.de erfolgte).
+  Die Sammel-Leiste selbst ist ein festes 2-Spalten-Grid (Überschrift plus Knopfreihen) –
+  kein einzelner Knopf bricht mehr allein um.
+- **eBay-Status** – direkt vor der PDF-Aktionsspalte: **✓ Gemeldet**, **✓ Verschickt** oder
+  **offen** plus **melden**-Knopf für genau diese Zeile.
+
+**Alle als verschickt markieren** setzt einen lokalen Haken für alle offenen Paketscheine der
+Seite (persistiert über `chrome.storage.local`). Markierte Sendungen werden danach **nicht mehr
+abgerufen, heruntergeladen oder fürs eBay-Tracking-Matching vorgeschlagen** – sie sind „lokal
+erledigt", auch ohne eBay-Meldung. Die Zeile zeigt **✓ Verschickt**; ein Klick auf das Badge hebt
+die Markierung wieder auf. Automatische Abgleiche (z. B. „als gemeldet erkannt") überspringen
+verschickt markierte Zeilen.
 
 Die **Absender-Spalte** wird ausgeblendet (immer derselbe Absender) und ihr Platz anderweitig
 verteilt. Die PDF-Aktionsspalte bleibt die letzte Spalte. Alle Texte in der Tabelle nutzen dieselbe

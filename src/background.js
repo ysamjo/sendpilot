@@ -176,6 +176,11 @@ const EBAY_READONLY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillme
 const EBAY_REPORTED_KEY = 'sendpilot.ebay.reported';
 const EBAY_REPORTED_TTL = 30 * 86400000;
 const EBAY_REPORTED_LIMIT = 500;
+// Lokal als "verschickt" markierte Sendungsnummern (kein eBay-Report). Sie
+// werden nicht mehr abgerufen, heruntergeladen oder zum Tracking-Matching
+// vorgeschlagen. Bewusst ohne TTL: die Markierung gilt, bis sie aufgehoben wird.
+const EBAY_SHIPPED_KEY = 'sendpilot.ebay.shipped';
+const EBAY_SHIPPED_LIMIT = 1000;
 
 /** Prüft, ob der Token den Schreib-Scope als eigenständiges Token enthält. */
 function hasWriteScope(tokens) {
@@ -410,6 +415,32 @@ function findReported(list, orderId, trackingNumber) {
 /** Vergleicht Sendungsnummern unabhängig von Leerzeichen/Schreibweise. */
 function reportedTrackingKey(value) {
     return String(value == null ? '' : value).toUpperCase().replace(/[^0-9A-Z]/g, '');
+}
+
+/** Liest die lokal als "verschickt" markierten Sendungsnummern (normalisiert). */
+async function getShipped() {
+    const result = await chrome.storage.local.get(EBAY_SHIPPED_KEY);
+    const list = Array.isArray(result[EBAY_SHIPPED_KEY]) ? result[EBAY_SHIPPED_KEY] : [];
+    return [...new Set(list.map((nr) => reportedTrackingKey(nr)).filter(Boolean))];
+}
+
+/**
+ * Aktualisiert die "verschickt"-Markierungen: `shipped === false` entfernt die
+ * Nummern, sonst werden sie ergänzt. Persistiert die normalisierten Nummern.
+ */
+async function setShipped(trackings, shipped) {
+    const keys = (Array.isArray(trackings) ? trackings : [])
+        .map((nr) => reportedTrackingKey(nr)).filter(Boolean);
+    if (!keys.length) return getShipped();
+    const current = await getShipped();
+    const set = new Set(current);
+    keys.forEach((key) => {
+        if (shipped === false) set.delete(key);
+        else set.add(key);
+    });
+    const list = [...set].slice(0, EBAY_SHIPPED_LIMIT);
+    await chrome.storage.local.set({ [EBAY_SHIPPED_KEY]: list });
+    return list;
 }
 
 /**
@@ -776,6 +807,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             if (!duplicate) await addReported(entry);
             sendResponse({ ok: true, added: !duplicate });
         })().catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    // Lokal als "verschickt" markierte Sendungsnummern lesen/schreiben.
+    if (message.type === 'SENDPILOT_EBAY_GET_SHIPPED') {
+        getShipped()
+            .then((shipped) => sendResponse({ ok: true, shipped }))
+            .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+        return true;
+    }
+
+    if (message.type === 'SENDPILOT_EBAY_SET_SHIPPED') {
+        setShipped(message.trackings, message.shipped)
+            .then((shipped) => sendResponse({ ok: true, shipped }))
+            .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
         return true;
     }
 
