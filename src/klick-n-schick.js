@@ -2849,8 +2849,8 @@
                 gap: 6px;
                 margin: 6px 0 8px 0;
                 padding: 6px 10px;
-                background: #eff6ff;
-                border: 1px solid #bfdbfe;
+                background: #f8fafc;
+                border: 1px solid #e2e8f0;
                 border-radius: 6px;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 font-size: 12px;
@@ -2858,7 +2858,7 @@
             #sp-ebay-batch-bar .sp-ebay-batch-info {
                 grid-column: 1 / -1;
                 font-weight: 700;
-                color: #1e40af;
+                color: #334155;
             }
             #sp-ebay-batch-bar button {
                 min-width: 0;
@@ -2869,70 +2869,35 @@
             @media (max-width: 560px) {
                 #sp-ebay-batch-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             }
-            #sp-ebay-batch-open {
-                background: #2563eb;
-                color: #fff;
-                border: 0;
+            /* Ruhige, neutrale Leisten-Knöpfe: unterscheidbar über den Text,
+               nicht über die Farbe. */
+            #sp-ebay-batch-bar #sp-ebay-batch-open,
+            #sp-ebay-batch-bar #sp-ebay-batch-print-report,
+            #sp-ebay-batch-bar #sp-ebay-batch-download,
+            #sp-ebay-batch-bar #sp-ebay-batch-titles,
+            #sp-ebay-batch-bar #sp-ebay-batch-ship {
+                background: #fff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
                 border-radius: 4px;
                 padding: 5px 10px;
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
             }
-            #sp-ebay-batch-print-report {
-                background: #0f766e;
-                color: #fff;
-                border: 0;
-                border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
+            #sp-ebay-batch-bar #sp-ebay-batch-open:hover,
+            #sp-ebay-batch-bar #sp-ebay-batch-print-report:hover,
+            #sp-ebay-batch-bar #sp-ebay-batch-download:hover,
+            #sp-ebay-batch-bar #sp-ebay-batch-titles:hover,
+            #sp-ebay-batch-bar #sp-ebay-batch-ship:hover {
+                background: #f1f5f9;
             }
-            #sp-ebay-batch-print-report:disabled {
-                background: #99f6e4;
-                cursor: not-allowed;
-            }
-            #sp-ebay-batch-download {
-                background: #7c3aed;
-                color: #fff;
-                border: 0;
-                border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-            }
-            #sp-ebay-batch-download:disabled {
-                background: #ddd6fe;
-                cursor: not-allowed;
-            }
-            #sp-ebay-batch-titles {
-                background: #0891b2;
-                color: #fff;
-                border: 0;
-                border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-            }
-            #sp-ebay-batch-titles:disabled {
-                background: #a5f3fc;
-                cursor: not-allowed;
-            }
-            #sp-ebay-batch-ship {
-                background: #334155;
-                color: #fff;
-                border: 0;
-                border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-            }
-            #sp-ebay-batch-ship:disabled {
-                background: #94a3b8;
+            #sp-ebay-batch-bar #sp-ebay-batch-print-report:disabled,
+            #sp-ebay-batch-bar #sp-ebay-batch-download:disabled,
+            #sp-ebay-batch-bar #sp-ebay-batch-titles:disabled,
+            #sp-ebay-batch-bar #sp-ebay-batch-ship:disabled {
+                background: #e2e8f0;
+                color: #94a3b8;
                 cursor: not-allowed;
             }
             .sp-ebay-row-btn {

@@ -1429,6 +1429,20 @@ check('Reporting-Leiste ist ein festes Grid ohne verwaisten Umbruch-Knopf', () =
     assert.ok(block.includes('text-overflow: ellipsis'), 'Lange Knopftexte werden gekürzt statt umzubrechen');
 });
 
+check('Sammel-Leiste nutzt ruhige, neutrale Knöpfe statt Farbflächen', () => {
+    const h = createHarness({ rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }] });
+    h.setup();
+
+    const css = h.doc.getElementById('sp-ebay-reporting-style').textContent;
+    const barBlock = css.slice(css.indexOf('#sp-ebay-batch-bar'), css.indexOf('.sp-ebay-row-btn'));
+    ['#2563eb', '#0f766e', '#7c3aed', '#0891b2', '#dcfce7', '#fef3c7', '#fcd34d'].forEach((color) => {
+        assert.ok(!barBlock.includes(color), `Keine Farbfläche ${color} in der Sammel-Leiste`);
+    });
+    assert.ok(barBlock.includes('background: #fff;'), 'Leisten-Knöpfe sind neutral weiß');
+    assert.ok(barBlock.includes('#sp-ebay-batch-open,'), 'Offene-Knopf teilt die neutrale Regel');
+    assert.ok(barBlock.includes('#sp-ebay-batch-ship {'), 'Verschickt-Knopf teilt die neutrale Regel');
+});
+
 check('Absender-Spalte wird ausgeblendet, Status-Spalte steht vor den PDF-Aktionen', async () => {
     const h = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
