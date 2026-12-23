@@ -2839,13 +2839,13 @@
         const style = document.createElement('style');
         style.id = 'sp-ebay-reporting-style';
         style.textContent = `
-            /* Feste 2-Spalten-Leiste: Titelzeile + zwei Knopfreihen mit gleichen
-               Breiten. Kein verwaister Umbruch-Knopf mehr, egal wie breit das
-               Portal-Fenster ist. */
+            /* Eine Zeile: Info-Label und Knöpfe laufen inline nebeneinander.
+               Bei Platzmangel bricht die Leiste natürlich um, statt feste
+               Knopfreihen zu bilden. */
             #sp-ebay-batch-bar {
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                align-items: stretch;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
                 gap: 6px;
                 margin: 6px 0 8px 0;
                 padding: 6px 10px;
@@ -2856,18 +2856,18 @@
                 font-size: 12px;
             }
             #sp-ebay-batch-bar .sp-ebay-batch-info {
-                grid-column: 1 / -1;
+                flex: 0 0 auto;
+                margin-right: auto;
                 font-weight: 700;
+                white-space: nowrap;
                 color: #334155;
             }
             #sp-ebay-batch-bar button {
+                flex: 0 0 auto;
                 min-width: 0;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
-            }
-            @media (max-width: 560px) {
-                #sp-ebay-batch-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             }
             /* Ruhige, neutrale Leisten-Knöpfe: unterscheidbar über den Text,
                nicht über die Farbe. */

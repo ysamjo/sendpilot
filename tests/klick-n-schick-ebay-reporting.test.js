@@ -1418,15 +1418,16 @@ check('Bereits an eBay gemeldete Sendung wird automatisch erkannt, fremde Nummer
         'Kein falscher Protokoll-Eintrag');
 });
 
-check('Reporting-Leiste ist ein festes Grid ohne verwaisten Umbruch-Knopf', () => {
+check('Reporting-Leiste läuft einzeilig und bricht nur bei Platzmangel um', () => {
     const anchor = knsSource.indexOf('#sp-ebay-batch-bar {');
     assert.ok(anchor > 0, 'Regel für die Reporting-Leiste muss existieren');
     const block = knsSource.slice(anchor, anchor + 900);
-    assert.ok(block.includes('display: grid'), 'Leiste nutzt Grid statt Flex-Umbruch');
-    assert.ok(block.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'),
-        'Zwei gleich breite Spalten');
-    assert.ok(block.includes('grid-column: 1 / -1'), 'Überschrift über die ganze Breite');
-    assert.ok(block.includes('text-overflow: ellipsis'), 'Lange Knopftexte werden gekürzt statt umzubrechen');
+    assert.ok(block.includes('display: flex'), 'Leiste nutzt Flex statt fester Knopfreihen');
+    assert.ok(block.includes('flex-wrap: wrap'), 'Leiste bricht bei Platzmangel um');
+    assert.ok(block.includes('align-items: center'), 'Label und Knöpfe stehen auf einer Linie');
+    assert.ok(!block.includes('grid-template-columns'), 'Keine festen Knopfreihen mehr');
+    assert.ok(knsSource.includes('margin-right: auto'), 'Info-Label steht links in derselben Zeile');
+    assert.ok(block.includes('white-space: nowrap'), 'Knopftexte laufen einzeilig ohne Umbruch im Knopf');
 });
 
 check('Sammel-Leiste nutzt ruhige, neutrale Knöpfe statt Farbflächen', () => {
