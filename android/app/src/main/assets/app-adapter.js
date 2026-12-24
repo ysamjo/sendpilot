@@ -501,10 +501,9 @@
     function fillFieldById(id, value) {
         const el = document.getElementById(id);
         if (!el) return;
+        // Keine synthetischen Events: Das Portal liest die Werte direkt beim
+        // Absenden und einzelne Event-Handler lösen ungewollte Postbacks aus.
         el.value = value === null || value === undefined ? '' : String(value);
-        ['input', 'change', 'blur'].forEach((type) => {
-            try { el.dispatchEvent(new Event(type, { bubbles: true })); } catch (error) { }
-        });
     }
 
     function setSelectByText(el, text) {
@@ -517,7 +516,6 @@
             || options.find((option) => normalizeText(option.textContent).startsWith(want));
         if (!found) return false;
         el.value = found.value;
-        try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (error) { }
         return true;
     }
 
