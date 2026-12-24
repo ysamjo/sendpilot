@@ -1,0 +1,109 @@
+/* SendPilot Android – mobile Optimierungen für das Klick-n-Schick-Portal.
+ *
+ * Wird per MainActivity als <style id="sp-mobile-style"> in jede Portalseite
+ * injiziert. Bewusst konservativ: keine Portal-Elemente verstecken, nur
+ * Breiten, Schriftgrößen und Scroll-Verhalten für schmale Displays anpassen.
+ */
+
+html {
+    -webkit-text-size-adjust: 100% !important;
+}
+
+body {
+    min-width: 0 !important;
+    width: auto !important;
+    max-width: 100% !important;
+    overflow-x: hidden;
+    background: #f5f7fb !important;
+}
+
+img {
+    max-width: 100%;
+    height: auto;
+}
+
+/* Eingaben bleiben auf dem Handy ohne Auto-Zoom bedienbar (iOS/Android 16px). */
+input,
+select,
+textarea {
+    font-size: 16px !important;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="tel"],
+select,
+textarea {
+    min-height: 42px;
+    box-sizing: border-box;
+}
+
+input[type="submit"],
+input[type="button"],
+button {
+    min-height: 40px;
+    touch-action: manipulation;
+}
+
+/* Breite Portaltabellen horizontal scrollbar machen, statt die Seite zu sprengen. */
+.divgreyblock,
+.tablecontent {
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+}
+
+table {
+    max-width: 100%;
+}
+
+/* Karten im Portal auf volle Breite und mit etwas Abstand. */
+.divgreyblock {
+    background: #ffffff !important;
+    border-radius: 14px;
+}
+
+/* SendPilot-Leisten und der Melde-Dialog: auf dem Handy umbrechen. */
+.sp-ebay-batch-bar {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    padding: 10px !important;
+}
+
+.sp-ebay-batch-bar .sp-ebay-batch-open,
+.sp-ebay-batch-bar .sp-ebay-batch-ship,
+.sp-ebay-batch-bar .sp-ebay-batch-titles,
+.sp-ebay-batch-bar .sp-ebay-batch-print-report,
+.sp-ebay-batch-bar .sp-ebay-batch-download {
+    flex: 1 1 calc(50% - 8px);
+    min-height: 44px;
+    font-size: 13px !important;
+    padding: 8px 10px !important;
+}
+
+.sp-ebay-batch-bar .sp-ebay-batch-info {
+    flex: 1 1 100%;
+}
+
+#sp-ebay-batch-modal {
+    padding: 10px !important;
+}
+
+#sp-ebay-batch-modal > div {
+    max-width: 100% !important;
+    max-height: 88vh !important;
+}
+
+/* Fixierte Portal-Overlays (Cookie-Hinweis, schwebende Leisten) einpassen. */
+[style*="position: fixed"] {
+    max-width: 100vw;
+}
+
+/* Das Kraftwerk-Panel (Control Panel) bleibt auf dem Handy aus. */
+#kns-powertools-toggle,
+#kns-powertools-modal {
+    display: none !important;
+}
