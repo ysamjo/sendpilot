@@ -1,6 +1,8 @@
 package tk.stegmann.sendpilot;
 
 import android.annotation.SuppressLint;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -25,16 +27,38 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Kassen-/Login-Fenster (MainActivity.sheetOverlay).
  */
 final class PortalEngine {
+    private static final long READY_TIMEOUT_MS = 25000L;
+
     interface Callback {
         void onResult(JSONObject result);
     }
 
     private final MainActivity activity;
     private final WebView webView;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Callback> pending = new HashMap<>();
-    private final Queue<Runnable> queue = new ArrayDeque<>();
+    private final Queue<PendingCall> queue = new ArrayDeque<>();
     private final AtomicInteger nextId = new AtomicInteger(1);
     private boolean ready = false;
+    private int injectGeneration = 0;
+
+    private static final class PendingCall {
+        final String action;
+        final JSONObject payload;
+        final Callback callback;
+
+        PendingCall(String action, JSONObject payload, Callback callback) {
+            this.action = action;
+            this.payload = payload;
+            this.callback = callback;
+        }
+    }
+
+    private final Runnable readyTimeoutTask = () -> {
+        if (!ready && !queue.isEmpty()) {
+            failQueued("Portal-Engine hat nicht rechtzeitig geantwortet. Internet prüfen und neu laden.");
+        }
+    };
 
     @SuppressLint("SetJavaScriptEnabled")
     PortalEngine(MainActivity activity, WebView webView) {
@@ -74,7 +98,11 @@ final class PortalEngine {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
                     ready = false;
-                    activity.toast("Portal nicht erreichbar. Internet prüfen und neu laden.");
+                    injectGeneration++;
+                    mainHandler.removeCallbacks(readyTimeoutTask);
+                    String message = "Portal nicht erreichbar. Internet prüfen und neu laden.";
+                    failAll(message);
+                    activity.toast(message);
                 }
             }
         });
@@ -83,6 +111,9 @@ final class PortalEngine {
 
     void reload() {
         ready = false;
+        injectGeneration++;
+        mainHandler.removeCallbacks(readyTimeoutTask);
+        failAll("Portal wird neu geladen.");
         webView.loadUrl(MainActivity.PORTAL_URL);
     }
 
@@ -90,43 +121,99 @@ final class PortalEngine {
         webView.post(() -> webView.evaluateJavascript(script, null));
     }
 
+    void destroy() {
+        ready = false;
+        injectGeneration++;
+        mainHandler.removeCallbacks(readyTimeoutTask);
+        pending.clear();
+        queue.clear();
+    }
+
     private void inject(String url) {
         if (url == null || !activity.isPortalUrl(url)) return;
         ready = false;
+        final int gen = ++injectGeneration;
         String bridge = activity.loadBridgeScript();
         String pdfLib = activity.loadPdfLibScript();
         String adapter = activity.loadAdapterScript();
-        webView.evaluateJavascript(bridge, unused ->
-            webView.evaluateJavascript(pdfLib, unused2 ->
+        String pdfGuard = "if(!window.PDFLib){" + pdfLib + "}";
+        webView.evaluateJavascript(bridge, unused -> {
+            if (gen != injectGeneration) return;
+            webView.evaluateJavascript(pdfGuard, unused2 -> {
+                if (gen != injectGeneration) return;
                 webView.evaluateJavascript(adapter, unused3 -> {
+                    if (gen != injectGeneration) return;
                     ready = true;
+                    mainHandler.removeCallbacks(readyTimeoutTask);
                     flush();
-                })));
+                });
+            });
+        });
     }
 
     void call(String action, JSONObject payload, Callback callback) {
-        Runnable task = () -> {
-            String id = String.valueOf(nextId.getAndIncrement());
-            if (callback != null) pending.put(id, callback);
-            String payloadJson = payload == null ? "{}" : payload.toString();
-            String js = "(function(){try{"
-                + "if(!window.SPApp||typeof window.SPApp.dispatch!=='function')"
-                + "throw new Error('Portal-Engine ist noch nicht bereit.');"
-                + "window.SPApp.dispatch(" + JSONObject.quote(id) + "," + JSONObject.quote(action)
-                + "," + JSONObject.quote(payloadJson) + ");"
-                + "}catch(error){SendPilotNative.engineResult(" + JSONObject.quote(id)
-                + ",JSON.stringify({ok:false,error:String(error&&error.message||error)}));}})()";
-            webView.evaluateJavascript(js, null);
-        };
-        if (ready) webView.post(task);
-        else queue.add(task);
+        PendingCall call = new PendingCall(action, payload, callback);
+        mainHandler.post(() -> {
+            if (ready) {
+                dispatchCall(call);
+            } else {
+                queue.add(call);
+                mainHandler.removeCallbacks(readyTimeoutTask);
+                mainHandler.postDelayed(readyTimeoutTask, READY_TIMEOUT_MS);
+            }
+        });
+    }
+
+    private void dispatchCall(PendingCall call) {
+        String id = String.valueOf(nextId.getAndIncrement());
+        if (call.callback != null) pending.put(id, call.callback);
+        String payloadJson = call.payload == null ? "{}" : call.payload.toString();
+        String js = "(function(){try{"
+            + "if(!window.SPApp||typeof window.SPApp.dispatch!=='function')"
+            + "throw new Error('Portal-Engine ist noch nicht bereit.');"
+            + "window.SPApp.dispatch(" + JSONObject.quote(id) + "," + JSONObject.quote(call.action)
+            + "," + JSONObject.quote(payloadJson) + ");"
+            + "}catch(error){SendPilotNative.engineResult(" + JSONObject.quote(id)
+            + ",JSON.stringify({ok:false,error:String(error&&error.message||error)}));}})()";
+        webView.evaluateJavascript(js, null);
     }
 
     private void flush() {
         while (!queue.isEmpty()) {
-            Runnable task = queue.poll();
-            if (task != null) webView.post(task);
+            PendingCall call = queue.poll();
+            if (call != null) dispatchCall(call);
         }
+    }
+
+    private void failQueued(String message) {
+        JSONObject error = errorJson(message);
+        while (!queue.isEmpty()) {
+            PendingCall call = queue.poll();
+            if (call != null && call.callback != null) call.callback.onResult(error);
+        }
+    }
+
+    private void failAll(String message) {
+        JSONObject error = errorJson(message);
+        while (!queue.isEmpty()) {
+            PendingCall call = queue.poll();
+            if (call != null && call.callback != null) call.callback.onResult(error);
+        }
+        Map<String, Callback> snapshot = new HashMap<>(pending);
+        pending.clear();
+        for (Callback callback : snapshot.values()) {
+            if (callback != null) callback.onResult(error);
+        }
+    }
+
+    private static JSONObject errorJson(String message) {
+        JSONObject result = new JSONObject();
+        try {
+            result.put("ok", false);
+            result.put("error", message);
+        } catch (Exception ignored) {
+        }
+        return result;
     }
 
     void handleResult(String id, String json) {
