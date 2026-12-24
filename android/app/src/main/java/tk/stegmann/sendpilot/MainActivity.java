@@ -82,6 +82,7 @@ public final class MainActivity extends ComponentActivity {
 
     private PortalEngine engine;
     private WebView engineWebView;
+    private EbayClient ebayClient;
 
     private View sheetOverlay;
     private WebView sheetWebView;
@@ -106,6 +107,7 @@ public final class MainActivity extends ComponentActivity {
     private Runnable sheetOnClosed = null;
     private boolean sheetAdapterReady = false;
     private boolean pendingSheetSent = false;
+    private boolean sheetBridgeAttached = false;
 
     // --- eBay-OAuth ---
     private boolean authInProgress = false;
@@ -168,6 +170,7 @@ public final class MainActivity extends ComponentActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
+        ebayClient = new EbayClient(this);
         setupEngine();
         setupSheet();
         configureBackNavigation();
@@ -199,6 +202,11 @@ public final class MainActivity extends ComponentActivity {
     void engineCall(String action, JSONObject payload, PortalEngine.Callback callback) {
         pageProgress.setVisibility(View.VISIBLE);
         engine.call(action, payload, progressCallback(callback));
+    }
+
+    void loadOpenEbayOrders(int days, int limit, PortalEngine.Callback callback) {
+        pageProgress.setVisibility(View.VISIBLE);
+        ebayClient.getOpenOrders(days, limit, progressCallback(callback));
     }
 
     void handleEngineResult(String id, String json) {
@@ -301,7 +309,6 @@ public final class MainActivity extends ComponentActivity {
         cookies.setAcceptThirdPartyCookies(sheetWebView, true);
 
         sheetWebView.setBackgroundColor(getColor(R.color.surface));
-        sheetWebView.addJavascriptInterface(new NativeBridge(this), "SendPilotNative");
 
         sheetWebView.setWebViewClient(new WebViewClient() {
             @Override
@@ -397,6 +404,16 @@ public final class MainActivity extends ComponentActivity {
         sheetWebView.evaluateJavascript(js, null);
     }
 
+    private void setSheetBridgeEnabled(boolean enabled) {
+        if (sheetWebView == null || sheetBridgeAttached == enabled) return;
+        if (enabled) {
+            sheetWebView.addJavascriptInterface(new NativeBridge(this), "SendPilotNative");
+        } else {
+            sheetWebView.removeJavascriptInterface("SendPilotNative");
+        }
+        sheetBridgeAttached = enabled;
+    }
+
     void openSheet(String title, String url, String action, JSONObject payload, Runnable onClosed) {
         sheetTitleView.setText(title);
         pendingSheetAction = action;
@@ -404,6 +421,8 @@ public final class MainActivity extends ComponentActivity {
         sheetOnClosed = onClosed;
         sheetAdapterReady = false;
         pendingSheetSent = false;
+        // JS-Brücke niemals an OAuth-/Fremdseiten hängen.
+        setSheetBridgeEnabled(!sheetForAuth && isPortalUrl(url));
         sheetOverlay.setVisibility(View.VISIBLE);
         sheetProgress.setVisibility(View.VISIBLE);
         sheetWebView.loadUrl(url);
@@ -413,6 +432,8 @@ public final class MainActivity extends ComponentActivity {
         if (sheetOverlay.getVisibility() != View.VISIBLE) return;
         sheetOverlay.setVisibility(View.GONE);
         sheetWebView.stopLoading();
+        sheetWebView.loadUrl("about:blank");
+        setSheetBridgeEnabled(false);
         pendingSheetAction = null;
         pendingSheetPayload = null;
         sheetAdapterReady = false;
@@ -420,10 +441,14 @@ public final class MainActivity extends ComponentActivity {
         if (sheetForAuth || authInProgress) {
             authInProgress = false;
             sheetForAuth = false;
-            expectingAuthResult = false;
             pendingAuthCode = null;
             pendingAuthError = "Anmeldung abgebrochen.";
-            engine.eval("window.__spHandleAuthCode && window.__spHandleAuthCode('', 'Anmeldung abgebrochen.')");
+            JSONObject status = ebayClient.statusFromPrefs();
+            try {
+                status.put("error", pendingAuthError);
+            } catch (Exception ignored) {
+            }
+            updateEbayStatus(status.toString());
         }
         Runnable callback = sheetOnClosed;
         sheetOnClosed = null;
@@ -454,22 +479,33 @@ public final class MainActivity extends ComponentActivity {
         authInProgress = false;
         sheetForAuth = false;
         sheetOverlay.setVisibility(View.GONE);
+        sheetWebView.stopLoading();
+        sheetWebView.loadUrl("about:blank");
+        setSheetBridgeEnabled(false);
         pendingSheetAction = null;
         pendingSheetPayload = null;
         sheetAdapterReady = false;
-        engine.eval("window.__spHandleAuthCode && window.__spHandleAuthCode("
-            + JSONObject.quote(pendingAuthCode) + "," + JSONObject.quote(pendingAuthError) + ")");
+        if (!pendingAuthError.isEmpty()) {
+            JSONObject status = ebayClient.statusFromPrefs();
+            try {
+                status.put("error", pendingAuthError);
+            } catch (Exception ignored) {
+            }
+            updateEbayStatus(status.toString());
+            return;
+        }
+        toast("eBay-Verbindung wird abgeschlossen …");
+        ebayClient.exchangeCode(pendingAuthCode, status -> updateEbayStatus(status.toString()));
     }
 
     void connectEbay() {
-        JSONObject config = readJsonPref(KEY_CONFIG);
-        if (!config.has("clientId") || !config.has("clientSecret") || !config.has("ruName")) {
+        String url = ebayClient.buildAuthorizeUrl("sp-" + System.currentTimeMillis());
+        if (url == null) {
             toast("Bitte zuerst die eBay-API einrichten.");
             showEbaySettingsDialog();
             return;
         }
-        expectingAuthResult = true;
-        engine.eval("window.__spConnectEbay && window.__spConnectEbay()");
+        startAuthFlow(url);
     }
 
     void updateEbayStatus(String json) {
@@ -573,25 +609,23 @@ public final class MainActivity extends ComponentActivity {
         save.setOnClickListener(v -> {
             if (saveEbayConfig(clientId, clientSecret, ruName, envGroup, prod)) {
                 toast("eBay-Zugang gespeichert.");
-                engine.eval("window.__spPushEbayStatus && window.__spPushEbayStatus()");
+                settingsStatus.setText(formatEbayStatus(ebayClient.statusFromPrefs()));
             }
         });
 
         connect.setOnClickListener(v -> {
             if (!saveEbayConfig(clientId, clientSecret, ruName, envGroup, prod)) return;
             settingsDialog.dismiss();
-            expectingAuthResult = true;
-            engine.eval("window.__spConnectEbay && window.__spConnectEbay()");
+            connectEbay();
         });
 
         disconnect.setOnClickListener(v -> {
-            getSharedPreferences(NativeBridge.PREFS, MODE_PRIVATE).edit().remove(KEY_TOKENS).apply();
+            ebayClient.disconnect();
             settingsStatus.setText("Verbindung getrennt. Nicht verbunden.");
-            engine.eval("window.__spDisconnectEbay && window.__spDisconnectEbay()");
         });
 
         settingsDialog.show();
-        engine.eval("window.__spPushEbayStatus && window.__spPushEbayStatus()");
+        settingsStatus.setText(formatEbayStatus(ebayClient.statusFromPrefs()));
     }
 
     private boolean saveEbayConfig(EditText clientId, EditText clientSecret, EditText ruName,
@@ -868,6 +902,8 @@ public final class MainActivity extends ComponentActivity {
     @Override
     protected void onDestroy() {
         if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
+        if (ebayClient != null) ebayClient.shutdown();
+        if (engine != null) engine.destroy();
         if (engineWebView != null) {
             engineWebView.removeJavascriptInterface("SendPilotNative");
             engineWebView.destroy();

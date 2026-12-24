@@ -12,10 +12,13 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * JS-Brücke (window.SendPilotNative). Ersetzt die Extension-Dienste:
@@ -26,6 +29,12 @@ import java.util.Map;
  */
 public final class NativeBridge {
     static final String PREFS = "sendpilot_store";
+    private static final Set<String> ALLOWED_HTTP_HOSTS = new HashSet<>(Arrays.asList(
+        "api.ebay.com",
+        "api.sandbox.ebay.com",
+        "auth.ebay.com",
+        "auth.sandbox.ebay.com"
+    ));
 
     private final MainActivity activity;
 
@@ -63,7 +72,12 @@ public final class NativeBridge {
     public String http(String method, String url, String headersJson, String body) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
+            URL target = new URL(url);
+            String host = target.getHost() == null ? "" : target.getHost().toLowerCase(Locale.ROOT);
+            if (!"https".equalsIgnoreCase(target.getProtocol()) || !ALLOWED_HTTP_HOSTS.contains(host)) {
+                throw new SecurityException("Ziel-Host nicht erlaubt: " + host);
+            }
+            conn = (HttpURLConnection) target.openConnection();
             String verb = method == null || method.trim().isEmpty() ? "GET" : method.trim().toUpperCase(Locale.ROOT);
             conn.setRequestMethod(verb);
             conn.setConnectTimeout(20000);

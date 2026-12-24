@@ -54,13 +54,7 @@ final class EbayImportScreen {
         if (loading) return;
         loading = true;
         showLoading();
-        JSONObject options = new JSONObject();
-        try {
-            options.put("days", 30);
-            options.put("limit", 50);
-        } catch (Exception ignored) {
-        }
-        activity.engineCall("ebay.openOrders", options, result -> {
+        activity.loadOpenEbayOrders(30, 50, result -> {
             loading = false;
             loaded = true;
             lastLoadedAt = System.currentTimeMillis();
