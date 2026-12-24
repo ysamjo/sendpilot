@@ -3,8 +3,11 @@ package tk.stegmann.sendpilot;
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -20,27 +23,25 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import org.json.JSONObject;
 
@@ -51,58 +52,75 @@ import java.io.OutputStream;
 import java.util.Locale;
 
 /**
- * SendPilot für Android – drei Bereiche:
- *  1. eBay-Import   (/portal/ebayimport)
- *  2. Paketschein   (/portal/paketschein/paketversand)
- *  3. Meine Paketscheine (/portal/meinklicknschick/meinepaketscheine)
+ * SendPilot für Android – App-Rahmen mit drei nativen Screens:
+ *  1. EbayImportScreen  (offene eBay-Verkäufe, Label starten)
+ *  2. LabelScreen       (Maße, Empfänger, Absender)
+ *  3. MyLabelsScreen    (Paketscheine, PDF, eBay-Meldung)
  *
- * Die WebView lädt die Klick-n-Schick-Portalseiten und spritzt dieselben
- * Content-Scripts wie die Chrome-Extension ein (bridge.js, pdf-lib, klick-n-schick.js).
- * bridge.js ersetzt chrome.storage/chrome.runtime durch die NativeBridge.
+ * Die Klick-n-Schick-Portalseiten laufen nur noch im Hintergrund (PortalEngine)
+ * und in einem sichtbaren Fenster (sheetOverlay) für Login, Kasse und eBay-Login.
  */
 public final class MainActivity extends ComponentActivity {
     private static final String TAG = "SendPilot";
-    private static final String BASE_URL = "https://www.klick-n-schick.com";
-    private static final String[] TAB_PATHS = {
-        "/portal/ebayimport",
-        "/portal/paketschein/paketversand",
-        "/portal/meinklicknschick/meinepaketscheine",
-    };
+    static final String BASE_URL = "https://www.klick-n-schick.com";
+    static final String PORTAL_URL = BASE_URL + "/portal/";
+    static final String LABEL_URL = BASE_URL + "/portal/paketschein/paketversand";
+
     private static final String[] TAB_TITLES = {
         "eBay-Import",
         "Paketschein erstellen",
-        "Meine Paketscheine",
+        "Meine Paketscheine"
     };
     private static final String[] TAB_SUBTITLES = {
-        "Verkäufe aus eBay ins Portal holen",
-        "Maße und Paketklasse vorausgefüllt",
-        "Drucken, melden, Status prüfen",
+        "Offene Verkäufe von eBay",
+        "Maße, Empfänger und Versand",
+        "Status, PDF und eBay-Meldung"
     };
+
     private static final String KEY_CONFIG = "sendpilot.ebay.api";
     private static final String KEY_TOKENS = "sendpilot.ebay.tokens";
-    private static final String PENDING_KEY = "kns_pending_destination";
 
-    private WebView webView;
-    private SwipeRefreshLayout swipeRefresh;
+    private PortalEngine engine;
+    private WebView engineWebView;
+
+    private View sheetOverlay;
+    private WebView sheetWebView;
+    private TextView sheetTitleView;
+    private ProgressBar sheetProgress;
+
     private ProgressBar pageProgress;
     private TextView screenTitle;
     private TextView screenSubtitle;
     private View[] tabViews;
+    private View[] screenViews;
+
+    private EbayImportScreen ebayScreen;
+    private LabelScreen labelScreen;
+    private MyLabelsScreen labelsScreen;
 
     private int currentTab = -1;
-    private String extraLabelQuery = "";
 
+    // --- sichtbares Portal-Fenster (Login/Kasse/Auth) ---
+    private String pendingSheetAction = null;
+    private JSONObject pendingSheetPayload = null;
+    private Runnable sheetOnClosed = null;
+    private boolean sheetAdapterReady = false;
+    private boolean pendingSheetSent = false;
+
+    // --- eBay-OAuth ---
     private boolean authInProgress = false;
-    private String authReturnUrl = null;
+    private boolean expectingAuthResult = false;
+    private boolean sheetForAuth = false;
     private String pendingAuthCode = null;
     private String pendingAuthError = null;
-    private boolean expectingAuthResult = false;
 
+    // --- Einstellungen ---
     private AlertDialog settingsDialog;
     private TextView settingsStatus;
 
+    // --- Skript-Caches ---
     private String bridgeScript;
-    private String klickScript;
+    private String adapterScript;
     private String pdfLibScript;
     private String mobileCss;
 
@@ -112,18 +130,7 @@ public final class MainActivity extends ComponentActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        View root = findViewById(R.id.root);
-        swipeRefresh = findViewById(R.id.swipe_refresh);
-        webView = findViewById(R.id.webview);
-        pageProgress = findViewById(R.id.page_progress);
-        screenTitle = findViewById(R.id.screen_title);
-        screenSubtitle = findViewById(R.id.screen_subtitle);
-        tabViews = new View[] {
-            findViewById(R.id.tab_ebay),
-            findViewById(R.id.tab_label),
-            findViewById(R.id.tab_mine),
-        };
-
+        View root = findViewById(R.id.root_container);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
             Insets insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars()
@@ -134,21 +141,38 @@ public final class MainActivity extends ComponentActivity {
             return WindowInsetsCompat.CONSUMED;
         });
 
-        findViewById(R.id.btn_refresh).setOnClickListener(v -> reloadPage());
+        pageProgress = findViewById(R.id.page_progress);
+        screenTitle = findViewById(R.id.screen_title);
+        screenSubtitle = findViewById(R.id.screen_subtitle);
+        tabViews = new View[] {
+            findViewById(R.id.tab_ebay),
+            findViewById(R.id.tab_label),
+            findViewById(R.id.tab_mine)
+        };
+
+        findViewById(R.id.btn_refresh).setOnClickListener(v -> refreshCurrentTab());
         findViewById(R.id.btn_settings).setOnClickListener(v -> showEbaySettingsDialog());
         for (int i = 0; i < tabViews.length; i++) {
             final int index = i;
             tabViews[i].setOnClickListener(v -> selectTab(index));
         }
 
-        swipeRefresh.setColorSchemeColors(getColor(R.color.brand_blue));
-        swipeRefresh.setOnRefreshListener(this::reloadPage);
+        FrameLayout container = findViewById(R.id.screen_container);
+        ebayScreen = new EbayImportScreen(this);
+        labelScreen = new LabelScreen(this);
+        labelsScreen = new MyLabelsScreen(this);
+        screenViews = new View[] { ebayScreen.getView(), labelScreen.getView(), labelsScreen.getView() };
+        for (View screenView : screenViews) {
+            screenView.setVisibility(View.GONE);
+            container.addView(screenView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
 
-        configureWebView();
+        setupEngine();
+        setupSheet();
         configureBackNavigation();
 
-        Intent intent = getIntent();
-        if (!handleDeepLink(intent)) {
+        if (!handleDeepLink(getIntent())) {
             selectTab(0);
         }
     }
@@ -160,9 +184,105 @@ public final class MainActivity extends ComponentActivity {
         handleDeepLink(intent);
     }
 
+    private void setupEngine() {
+        engineWebView = findViewById(R.id.engine_webview);
+        engine = new PortalEngine(this, engineWebView);
+    }
+
+    private PortalEngine.Callback progressCallback(PortalEngine.Callback callback) {
+        return result -> {
+            pageProgress.setVisibility(View.INVISIBLE);
+            callback.onResult(result);
+        };
+    }
+
+    void engineCall(String action, JSONObject payload, PortalEngine.Callback callback) {
+        pageProgress.setVisibility(View.VISIBLE);
+        engine.call(action, payload, progressCallback(callback));
+    }
+
+    void handleEngineResult(String id, String json) {
+        if ("sheet".equals(id)) {
+            handleSheetResult(json);
+            return;
+        }
+        if (engine != null) engine.handleResult(id, json);
+    }
+
+    private void handleSheetResult(String json) {
+        JSONObject result;
+        try {
+            result = new JSONObject(json == null || json.isEmpty() ? "{}" : json);
+        } catch (Exception error) {
+            result = new JSONObject();
+        }
+        if (!result.optBoolean("ok", false)) {
+            toast(result.optString("error", "Aktion im Portal-Fenster fehlgeschlagen."));
+            return;
+        }
+        String total = result.optString("total", "");
+        if (!total.isEmpty()) {
+            toast("Preise berechnet: " + total + (result.optBoolean("dpdSelected", false) ? " · DPD vorausgewählt" : " · DPD bitte prüfen"));
+        } else if (!result.optBoolean("dpdSelected", true)) {
+            toast("Hinweis: DPD konnte nicht automatisch gewählt werden.");
+        }
+    }
+
+    // --- Screens ------------------------------------------------------------
+
+    private void selectTab(int index) {
+        if (index < 0 || index >= screenViews.length) return;
+        currentTab = index;
+        for (int i = 0; i < screenViews.length; i++) {
+            screenViews[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            tabViews[i].setSelected(i == index);
+        }
+        screenTitle.setText(TAB_TITLES[index]);
+        screenSubtitle.setText(TAB_SUBTITLES[index]);
+        if (index == 0) ebayScreen.onShown();
+        else if (index == 2) labelsScreen.onShown();
+    }
+
+    private void refreshCurrentTab() {
+        if (currentTab == 0) {
+            ebayScreen.refresh();
+        } else if (currentTab == 2) {
+            labelsScreen.refresh();
+        } else if (currentTab == 1) {
+            toast("Maße und Empfänger stehen direkt im Formular.");
+        }
+    }
+
+    void createLabelFromOrder(JSONObject order) {
+        selectTab(1);
+        labelScreen.prefillFromOrder(order);
+    }
+
+    void startLabelOrder(JSONObject payload) {
+        openSheet("Kasse · Klick-n-Schick", LABEL_URL, "sheet.prepareLabel", payload, () -> {
+            labelsScreen.invalidate();
+            if (currentTab == 2) labelsScreen.refresh();
+        });
+    }
+
+    void openPortalLogin() {
+        openSheet("Klick-n-Schick Login", PORTAL_URL, null, null, () -> {
+            labelsScreen.invalidate();
+            if (currentTab == 2) labelsScreen.refresh();
+        });
+    }
+
+    // --- Sichtbares Portal-Fenster -----------------------------------------
+
     @SuppressLint("SetJavaScriptEnabled")
-    private void configureWebView() {
-        WebSettings settings = webView.getSettings();
+    private void setupSheet() {
+        sheetOverlay = findViewById(R.id.sheet_overlay);
+        sheetWebView = findViewById(R.id.sheet_webview);
+        sheetTitleView = findViewById(R.id.sheet_title);
+        sheetProgress = findViewById(R.id.sheet_progress);
+        findViewById(R.id.sheet_close).setOnClickListener(v -> closeSheet());
+
+        WebSettings settings = sheetWebView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
@@ -174,79 +294,52 @@ public final class MainActivity extends ComponentActivity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " SendPilotAndroid/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " SendPilotAndroid/2.0");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
-        cookies.setAcceptThirdPartyCookies(webView, true);
+        cookies.setAcceptThirdPartyCookies(sheetWebView, true);
 
-        webView.setBackgroundColor(getColor(R.color.surface));
-        webView.addJavascriptInterface(new NativeBridge(this), "SendPilotNative");
+        sheetWebView.setBackgroundColor(getColor(R.color.surface));
+        sheetWebView.addJavascriptInterface(new NativeBridge(this), "SendPilotNative");
 
-        webView.setWebViewClient(new WebViewClient() {
+        sheetWebView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return handleNavigation(request.getUrl());
+                return handleSheetNavigation(request.getUrl().toString());
             }
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                pageProgress.setVisibility(View.VISIBLE);
-                pageProgress.setProgress(0);
-                if (url != null) rememberPendingDestination(url);
+                sheetProgress.setVisibility(View.VISIBLE);
+                sheetProgress.setProgress(0);
+                sheetAdapterReady = false;
+                pendingSheetSent = false;
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                pageProgress.setVisibility(View.INVISIBLE);
-                swipeRefresh.setRefreshing(false);
-                int tab = tabIndexFromUrl(url);
-                if (tab >= 0) {
-                    currentTab = tab;
-                    updateTabUi(tab);
-                    setHeader(tab);
-                }
-                injectPageScripts(view, url);
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
-                    pageProgress.setVisibility(View.INVISIBLE);
-                    swipeRefresh.setRefreshing(false);
-                    toast("Seite konnte nicht geladen werden. Internet prüfen und neu laden.");
-                }
+                sheetProgress.setVisibility(View.INVISIBLE);
+                injectSheetScripts(view, url);
             }
         });
 
-        webView.setWebChromeClient(new WebChromeClient() {
+        sheetWebView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                pageProgress.setProgress(newProgress);
-                pageProgress.setVisibility(newProgress >= 100 ? View.INVISIBLE : View.VISIBLE);
+                sheetProgress.setProgress(newProgress);
+                sheetProgress.setVisibility(newProgress >= 100 ? View.INVISIBLE : View.VISIBLE);
             }
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                WebView.HitTestResult hit = view.getHitTestResult();
-                String data = hit != null ? hit.getExtra() : null;
-                if (data != null && !data.isEmpty()) {
-                    Uri uri = Uri.parse(data);
-                    if (isPortalHost(uri.getHost())) {
-                        view.loadUrl(data);
-                    } else {
-                        openExternal(data);
-                    }
-                    return false;
-                }
-                // window.open ohne Ziel-URL: temporäre WebView fängt die Navigation ab.
                 final WebView temp = new WebView(MainActivity.this);
                 temp.setWebViewClient(new WebViewClient() {
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                         String url = request.getUrl().toString();
-                        if (isPortalHost(request.getUrl().getHost())) {
-                            webView.loadUrl(url);
+                        if (isPortalUrl(url)) {
+                            sheetWebView.loadUrl(url);
                         } else {
                             openExternal(url);
                         }
@@ -260,158 +353,23 @@ public final class MainActivity extends ComponentActivity {
                 return true;
             }
         });
-
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            if (url == null || url.startsWith("blob:")) return;
-            openExternal(url);
-        });
     }
 
-    private void configureBackNavigation() {
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                if (authInProgress) {
-                    cancelAuth();
-                    return;
-                }
-                if (webView.canGoBack()) {
-                    webView.goBack();
-                    return;
-                }
-                setEnabled(false);
-                getOnBackPressedDispatcher().onBackPressed();
-            }
-        });
-    }
-
-    // --- Navigation & Tabs -------------------------------------------------
-
-    private String tabUrl(int index) {
-        String url = BASE_URL + TAB_PATHS[index];
-        if (index == 1 && !extraLabelQuery.isEmpty()) return url + "?" + extraLabelQuery;
-        return url;
-    }
-
-    private void selectTab(int index) {
-        if (index < 0 || index >= TAB_PATHS.length) return;
-        currentTab = index;
-        updateTabUi(index);
-        setHeader(index);
-        webView.loadUrl(tabUrl(index));
-    }
-
-    private void reloadPage() {
-        if (webView.getUrl() != null) {
-            webView.reload();
-        } else if (currentTab >= 0) {
-            webView.loadUrl(tabUrl(currentTab));
-        }
-    }
-
-    private void updateTabUi(int index) {
-        for (int i = 0; i < tabViews.length; i++) {
-            tabViews[i].setSelected(i == index);
-        }
-    }
-
-    private void setHeader(int index) {
-        if (index < 0 || index >= TAB_TITLES.length) return;
-        screenTitle.setText(TAB_TITLES[index]);
-        screenSubtitle.setText(TAB_SUBTITLES[index]);
-    }
-
-    private int tabIndexFromUrl(String url) {
-        if (url == null) return -1;
-        String path = Uri.parse(url).getPath();
-        if (path == null) return -1;
-        path = path.toLowerCase(Locale.ROOT);
-        if (path.contains("ebayimport")) return 0;
-        if (path.contains("meinepaketscheine")) return 2;
-        if (path.contains("paketversand")
-            || path.contains("paketschein")
-            || path.contains("warenkorb")
-            || path.contains("orderfinish")
-            || path.contains("showfile")
-            || path.contains("showdata")
-            || path.contains("payment")) {
-            return 1;
-        }
-        return -1;
-    }
-
-    private boolean handleDeepLink(Intent intent) {
-        if (intent == null) return false;
-        Uri data = intent.getData();
-        if (data == null || !"sendpilot".equalsIgnoreCase(data.getScheme())
-            || !"label".equalsIgnoreCase(data.getHost())) {
-            return false;
-        }
-        android.net.Uri.Builder query = new android.net.Uri.Builder();
-        boolean any = false;
-        for (String key : new String[] {"laenge", "breite", "hoehe", "gewicht", "anzahl"}) {
-            String value = data.getQueryParameter(key);
-            if (value != null && value.matches("[0-9]{1,4}([.,][0-9]{1,2})?")) {
-                query.appendQueryParameter(key, value.replace(',', '.'));
-                any = true;
-            }
-        }
-        extraLabelQuery = any && query.build().getEncodedQuery() != null ? query.build().getEncodedQuery() : "";
-        selectTab(1);
-        return true;
-    }
-
-    private static boolean isPortalHost(String host) {
-        if (host == null) return false;
-        String lower = host.toLowerCase(Locale.ROOT);
-        return lower.equals("klick-n-schick.com") || lower.endsWith(".klick-n-schick.com");
-    }
-
-    private boolean handleNavigation(Uri uri) {
-        if (uri == null) return false;
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-
-        if (scheme.equals("about") || scheme.equals("javascript") || scheme.equals("data") || scheme.equals("blob")) {
-            return false;
-        }
-        if ("https".equals(scheme) && isPortalHost(host)) return false;
-        if ("https".equals(scheme) && host.endsWith(".chromiumapp.org")) {
-            completeAuth(uri.toString());
+    private boolean handleSheetNavigation(String url) {
+        if (url == null) return true;
+        if (url.startsWith("https://ddopcgannoebebnoeedclaoocklgddoi.chromiumapp.org/")) {
+            completeAuth(url);
             return true;
         }
-        if (authInProgress && "https".equals(scheme) && (host.equals("ebay.com") || host.endsWith(".ebay.com"))) {
-            return false;
-        }
-        openExternal(uri.toString());
+        if (isPortalUrl(url)) return false;
+        if (authInProgress && url.startsWith("https://")) return false;
+        openExternal(url);
         return true;
     }
 
-    private void rememberPendingDestination(String url) {
-        if (url == null) return;
-        String lower = url.toLowerCase(Locale.ROOT);
-        boolean portal = lower.startsWith("https://www.klick-n-schick.com/portal/")
-            || lower.startsWith("https://klick-n-schick.com/portal/");
-        if (!portal) return;
-        if (lower.matches(".*/portal/(default\\.aspx|login(\\.aspx)?)?([?#].*)?$")) return;
-        try {
-            SharedPreferences prefs = getSharedPreferences(NativeBridge.PREFS, MODE_PRIVATE);
-            String value = "{\"url\":" + JSONObject.quote(url) + ",\"ts\":" + System.currentTimeMillis() + "}";
-            prefs.edit().putString(PENDING_KEY, value).apply();
-        } catch (Exception ignored) {
-        }
-    }
-
-    // --- Content-Script-Injektion & Auth-Rückweg ---------------------------
-
-    private void injectPageScripts(WebView view, String url) {
-        if (url == null) return;
-        Uri uri = Uri.parse(url);
-        if (!isPortalHost(uri.getHost())) return;
-
-        String path = uri.getPath() == null ? "/" : uri.getPath().toLowerCase(Locale.ROOT);
-
-        String css = loadAsset("mobile.css");
+    private void injectSheetScripts(WebView view, String url) {
+        if (url == null || !isPortalUrl(url)) return;
+        String css = loadMobileCss();
         String cssScript = "(function(){if(document.getElementById('sp-mobile-style'))return;"
             + "var h=document.head||document.getElementsByTagName('head')[0];if(!h)return;"
             + "var m=document.querySelector('meta[name=viewport]');"
@@ -419,36 +377,60 @@ public final class MainActivity extends ComponentActivity {
             + "var s=document.createElement('style');s.id='sp-mobile-style';s.textContent="
             + JSONObject.quote(css) + ";h.appendChild(s);})()";
         view.evaluateJavascript(cssScript, null);
-
-        String bridge = loadBridgeScript();
-        String klick = loadKlickScript();
-        boolean withPdfLib = path.startsWith("/portal");
-        view.evaluateJavascript(bridge, unused -> {
-            if (withPdfLib) {
-                String pdfLib = loadPdfLibScript();
-                view.evaluateJavascript(pdfLib, unused2 ->
-                    view.evaluateJavascript(klick, unused4 -> deliverPendingAuth(view)));
-            } else {
-                view.evaluateJavascript(klick, unused4 -> deliverPendingAuth(view));
-            }
-        });
+        view.evaluateJavascript(loadBridgeScript(), unused ->
+            view.evaluateJavascript(loadAdapterScript(), unused2 -> {
+                sheetAdapterReady = true;
+                sendPendingSheetAction();
+            }));
     }
 
-    private void deliverPendingAuth(WebView view) {
-        if (pendingAuthError != null || pendingAuthCode != null) {
-            String code = pendingAuthCode == null ? "" : pendingAuthCode;
-            String error = pendingAuthError == null ? "" : pendingAuthError;
+    private void sendPendingSheetAction() {
+        if (!sheetAdapterReady || pendingSheetAction == null || pendingSheetSent) return;
+        pendingSheetSent = true;
+        String payloadJson = pendingSheetPayload == null ? "{}" : pendingSheetPayload.toString();
+        String js = "(function(){try{"
+            + "if(!window.SPApp||typeof window.SPApp.dispatch!=='function')"
+            + "throw new Error('Portal-Adapter ist nicht geladen.');"
+            + "window.SPApp.dispatch('sheet'," + JSONObject.quote(pendingSheetAction)
+            + "," + JSONObject.quote(payloadJson) + ");"
+            + "}catch(error){SendPilotNative.engineResult('sheet',JSON.stringify({ok:false,error:String(error&&error.message||error)}));}})()";
+        sheetWebView.evaluateJavascript(js, null);
+    }
+
+    void openSheet(String title, String url, String action, JSONObject payload, Runnable onClosed) {
+        sheetTitleView.setText(title);
+        pendingSheetAction = action;
+        pendingSheetPayload = payload;
+        sheetOnClosed = onClosed;
+        sheetAdapterReady = false;
+        pendingSheetSent = false;
+        sheetOverlay.setVisibility(View.VISIBLE);
+        sheetProgress.setVisibility(View.VISIBLE);
+        sheetWebView.loadUrl(url);
+    }
+
+    void closeSheet() {
+        if (sheetOverlay.getVisibility() != View.VISIBLE) return;
+        sheetOverlay.setVisibility(View.GONE);
+        sheetWebView.stopLoading();
+        pendingSheetAction = null;
+        pendingSheetPayload = null;
+        sheetAdapterReady = false;
+        pendingSheetSent = false;
+        if (sheetForAuth || authInProgress) {
+            authInProgress = false;
+            sheetForAuth = false;
+            expectingAuthResult = false;
             pendingAuthCode = null;
-            pendingAuthError = null;
-            view.evaluateJavascript(
-                "window.__spHandleAuthCode && window.__spHandleAuthCode("
-                    + JSONObject.quote(code) + "," + JSONObject.quote(error) + ")",
-                null
-            );
-        } else {
-            view.evaluateJavascript("window.__spPushEbayStatus && window.__spPushEbayStatus()", null);
+            pendingAuthError = "Anmeldung abgebrochen.";
+            engine.eval("window.__spHandleAuthCode && window.__spHandleAuthCode('', 'Anmeldung abgebrochen.')");
         }
+        Runnable callback = sheetOnClosed;
+        sheetOnClosed = null;
+        if (callback != null) callback.run();
     }
+
+    // --- eBay-Anmeldung (OAuth im sichtbaren Fenster) ----------------------
 
     void startAuthFlow(String url) {
         if (url == null || !url.startsWith("https://")) {
@@ -457,9 +439,9 @@ public final class MainActivity extends ComponentActivity {
         }
         if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
         authInProgress = true;
-        authReturnUrl = webView.getUrl() != null ? webView.getUrl() : (currentTab >= 0 ? tabUrl(currentTab) : tabUrl(0));
         expectingAuthResult = true;
-        webView.loadUrl(url);
+        sheetForAuth = true;
+        openSheet("Mit eBay verbinden", url, null, null, null);
     }
 
     private void completeAuth(String redirectUrl) {
@@ -470,18 +452,45 @@ public final class MainActivity extends ComponentActivity {
         pendingAuthCode = code == null ? "" : code;
         pendingAuthError = error == null ? "" : error;
         authInProgress = false;
-        String back = authReturnUrl != null ? authReturnUrl : (currentTab >= 0 ? tabUrl(currentTab) : tabUrl(0));
-        authReturnUrl = null;
-        webView.loadUrl(back);
+        sheetForAuth = false;
+        sheetOverlay.setVisibility(View.GONE);
+        pendingSheetAction = null;
+        pendingSheetPayload = null;
+        sheetAdapterReady = false;
+        engine.eval("window.__spHandleAuthCode && window.__spHandleAuthCode("
+            + JSONObject.quote(pendingAuthCode) + "," + JSONObject.quote(pendingAuthError) + ")");
     }
 
-    private void cancelAuth() {
-        authInProgress = false;
-        pendingAuthCode = null;
-        pendingAuthError = "Anmeldung abgebrochen.";
-        String back = authReturnUrl != null ? authReturnUrl : (currentTab >= 0 ? tabUrl(currentTab) : tabUrl(0));
-        authReturnUrl = null;
-        webView.loadUrl(back);
+    void connectEbay() {
+        JSONObject config = readJsonPref(KEY_CONFIG);
+        if (!config.has("clientId") || !config.has("clientSecret") || !config.has("ruName")) {
+            toast("Bitte zuerst die eBay-API einrichten.");
+            showEbaySettingsDialog();
+            return;
+        }
+        expectingAuthResult = true;
+        engine.eval("window.__spConnectEbay && window.__spConnectEbay()");
+    }
+
+    void updateEbayStatus(String json) {
+        try {
+            JSONObject status = new JSONObject(json == null ? "{}" : json);
+            String text = formatEbayStatus(status);
+            if (settingsStatus != null) settingsStatus.setText(text);
+            if (expectingAuthResult) {
+                expectingAuthResult = false;
+                String error = status.optString("error", "");
+                if (!error.isEmpty()) {
+                    toast("eBay: " + error);
+                } else if (status.optBoolean("connected", false)) {
+                    toast("Mit eBay verbunden.");
+                    ebayScreen.invalidate();
+                    if (currentTab == 0) ebayScreen.refresh();
+                }
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "eBay-Status nicht lesbar", error);
+        }
     }
 
     // --- eBay-API-Einstellungen --------------------------------------------
@@ -564,24 +573,25 @@ public final class MainActivity extends ComponentActivity {
         save.setOnClickListener(v -> {
             if (saveEbayConfig(clientId, clientSecret, ruName, envGroup, prod)) {
                 toast("eBay-Zugang gespeichert.");
-                webView.evaluateJavascript("window.__spPushEbayStatus && window.__spPushEbayStatus()", null);
+                engine.eval("window.__spPushEbayStatus && window.__spPushEbayStatus()");
             }
         });
 
         connect.setOnClickListener(v -> {
             if (!saveEbayConfig(clientId, clientSecret, ruName, envGroup, prod)) return;
-            settingsStatus.setText("Weiterleitung zu eBay …");
-            webView.evaluateJavascript("window.__spConnectEbay && window.__spConnectEbay()", null);
+            settingsDialog.dismiss();
+            expectingAuthResult = true;
+            engine.eval("window.__spConnectEbay && window.__spConnectEbay()");
         });
 
         disconnect.setOnClickListener(v -> {
             getSharedPreferences(NativeBridge.PREFS, MODE_PRIVATE).edit().remove(KEY_TOKENS).apply();
             settingsStatus.setText("Verbindung getrennt. Nicht verbunden.");
-            webView.evaluateJavascript("window.__spDisconnectEbay && window.__spDisconnectEbay()", null);
+            engine.eval("window.__spDisconnectEbay && window.__spDisconnectEbay()");
         });
 
         settingsDialog.show();
-        webView.evaluateJavascript("window.__spPushEbayStatus && window.__spPushEbayStatus()", null);
+        engine.eval("window.__spPushEbayStatus && window.__spPushEbayStatus()");
     }
 
     private boolean saveEbayConfig(EditText clientId, EditText clientSecret, EditText ruName,
@@ -608,23 +618,6 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
-    void updateEbayStatus(String json) {
-        try {
-            JSONObject status = new JSONObject(json == null ? "{}" : json);
-            String text = formatEbayStatus(status);
-            if (settingsStatus != null) settingsStatus.setText(text);
-            if (expectingAuthResult) {
-                expectingAuthResult = false;
-                String error = status.optString("error", "");
-                if (!error.isEmpty()) toast("eBay: " + error);
-                else if (status.optBoolean("connected", false)) toast("Mit eBay verbunden.");
-            }
-        } catch (Exception error) {
-            Log.w(TAG, "eBay-Status nicht lesbar", error);
-        }
-    }
-
-    /** Status aus den gespeicherten Werten, falls die Seite noch keine Bridge geladen hat. */
     private JSONObject statusFromPrefs() {
         JSONObject config = readJsonPref(KEY_CONFIG);
         JSONObject tokens = readJsonPref(KEY_TOKENS);
@@ -687,14 +680,84 @@ public final class MainActivity extends ComponentActivity {
         return edit;
     }
 
-    private View withTopMargin(View view, int topDp) {
+    private View withTopMargin(View view, int topPx) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        params.topMargin = topDp;
+        params.topMargin = topPx;
         view.setLayoutParams(params);
         return view;
+    }
+
+    // --- Navigation, Hilfen -------------------------------------------------
+
+    private boolean handleDeepLink(Intent intent) {
+        if (intent == null || intent.getData() == null) return false;
+        Uri uri = intent.getData();
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null) return false;
+        if (!"sendpilot".equalsIgnoreCase(scheme) || !"label".equalsIgnoreCase(host)) return false;
+        selectTab(1);
+        labelScreen.setDimensions(
+            queryDouble(uri, "laenge"),
+            queryDouble(uri, "breite"),
+            queryDouble(uri, "hoehe"),
+            queryDouble(uri, "gewicht")
+        );
+        return true;
+    }
+
+    private static double queryDouble(Uri uri, String key) {
+        String value = uri.getQueryParameter(key);
+        if (value == null || value.trim().isEmpty()) return 0;
+        try {
+            return Double.parseDouble(value.trim().replace(',', '.'));
+        } catch (Exception error) {
+            return 0;
+        }
+    }
+
+    private void configureBackNavigation() {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (sheetOverlay.getVisibility() == View.VISIBLE) {
+                    closeSheet();
+                    return;
+                }
+                if (currentTab != 0) {
+                    selectTab(0);
+                    return;
+                }
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+            }
+        });
+    }
+
+    boolean isPortalUrl(String url) {
+        if (url == null) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost();
+            if (host == null) return false;
+            host = host.toLowerCase(Locale.ROOT);
+            return host.equals("klick-n-schick.com") || host.endsWith(".klick-n-schick.com");
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    void copyToClipboard(String text) {
+        try {
+            ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager != null) manager.setPrimaryClip(ClipData.newPlainText("Adresse", text));
+            toast("Adresse kopiert.");
+        } catch (Exception error) {
+            toast("Kopieren fehlgeschlagen.");
+        }
     }
 
     // --- Dateien & PDF ------------------------------------------------------
@@ -748,19 +811,24 @@ public final class MainActivity extends ComponentActivity {
 
     // --- Assets & Hilfen ----------------------------------------------------
 
-    private String loadBridgeScript() {
+    String loadBridgeScript() {
         if (bridgeScript == null) bridgeScript = loadAsset("bridge.js");
         return bridgeScript;
     }
 
-    private String loadKlickScript() {
-        if (klickScript == null) klickScript = loadAsset("src/klick-n-schick.js");
-        return klickScript;
+    String loadAdapterScript() {
+        if (adapterScript == null) adapterScript = loadAsset("app-adapter.js");
+        return adapterScript;
     }
 
-    private String loadPdfLibScript() {
+    String loadPdfLibScript() {
         if (pdfLibScript == null) pdfLibScript = loadAsset("src/vendor/pdf-lib.min.js");
         return pdfLibScript;
+    }
+
+    String loadMobileCss() {
+        if (mobileCss == null) mobileCss = loadAsset("mobile.css");
+        return mobileCss;
     }
 
     private String loadAsset(String path) {
@@ -790,7 +858,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     void toast(String message) {
-        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
+        runOnUiThread(() -> android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show());
     }
 
     private int dp(int value) {
@@ -800,9 +868,13 @@ public final class MainActivity extends ComponentActivity {
     @Override
     protected void onDestroy() {
         if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
-        if (webView != null) {
-            webView.removeJavascriptInterface("SendPilotNative");
-            webView.destroy();
+        if (engineWebView != null) {
+            engineWebView.removeJavascriptInterface("SendPilotNative");
+            engineWebView.destroy();
+        }
+        if (sheetWebView != null) {
+            sheetWebView.removeJavascriptInterface("SendPilotNative");
+            sheetWebView.destroy();
         }
         super.onDestroy();
     }
