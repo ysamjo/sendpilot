@@ -1,0 +1,709 @@
+/* SendPilot Android – Portal-Adapter.
+ *
+ * Läuft in der versteckten Portal-WebView (Engine) und im sichtbaren
+ * Portal-Fenster (Kasse/Login). Kapselt alle Portal- und eBay-Zugriffe hinter
+ * einer kleinen Aktions-API (window.SPApp.dispatch), damit die nativen
+ * Screens nichts über Klick-n-Schick-Seiten oder eBay-APIs wissen müssen.
+ *
+ * Die reinen Hilfsfunktionen sind unten ohne DOM nutzbar und werden von
+ * tests/android-adapter.test.js geprüft.
+ */
+
+(function (global) {
+    'use strict';
+
+    const PORTAL = 'https://www.klick-n-schick.com';
+    const PORTAL_URL = PORTAL + '/portal/';
+    const LABELS_PATH = '/portal/meinklicknschick/meinepaketscheine';
+
+    const SALUTATIONS = ['herr', 'frau', 'dr', 'prof', 'firma', 'dipl', 'ing'];
+
+    const CARRIER_TRACKING = [
+        { carrier: 'DPD', pattern: /^\d{14}$/, url: (nr) => `https://tracking.dpd.de/status/de_DE/parcel/${nr}` },
+        { carrier: 'UPS', pattern: /^1Z[0-9A-Z]{16}$/i, url: (nr) => `https://www.ups.com/track?tracknum=${encodeURIComponent(nr)}` },
+        { carrier: 'DHL', pattern: /^(?:0034\d{16}|JJD\d{12,18}|[A-Z]{2}\d{9}DE|\d{12}|\d{20})$/i, url: (nr) => `https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode=${encodeURIComponent(nr)}` },
+        { carrier: 'Hermes', pattern: /^(?:H\d{19}|\d{16}|\d{19})$/i, url: (nr) => `https://www.myhermes.de/empfangen/sendungsverfolgung/sendungsinformation#${encodeURIComponent(nr)}` },
+        { carrier: 'GLS', pattern: /^\d{11}$/, url: (nr) => `https://www.gls-pakete.de/sendungsverfolgung?match=${encodeURIComponent(nr)}` }
+    ];
+
+    const COUNTRY_NAMES = {
+        DE: 'Deutschland', AT: 'Österreich', BE: 'Belgien', DK: 'Dänemark',
+        FR: 'Frankreich', IT: 'Italien', LU: 'Luxemburg', NL: 'Niederlande',
+        PL: 'Polen', RO: 'Rumänien', SE: 'Schweden', SK: 'Slowakei',
+        SI: 'Slowenien', CZ: 'Tschechien', HU: 'Ungarn'
+    };
+
+    // --- reine Hilfsfunktionen --------------------------------------------
+
+    function normalizeTracking(value) {
+        return String(value == null ? '' : value).toUpperCase().replace(/[^0-9A-Z]/g, '');
+    }
+
+    function detectCarrierFromTracking(trackingNumber) {
+        const value = String(trackingNumber == null ? '' : trackingNumber).trim();
+        if (!value) return '';
+        for (const entry of CARRIER_TRACKING) {
+            if (entry.pattern.test(value)) return entry.carrier;
+        }
+        return '';
+    }
+
+    function getTrackingUrl(carrier, trackingNumber) {
+        const value = String(trackingNumber == null ? '' : trackingNumber).trim();
+        const name = String(carrier == null ? '' : carrier).trim().toLowerCase();
+        const entry = CARRIER_TRACKING.find((item) => item.carrier.toLowerCase() === name);
+        if (entry) return entry.url(value);
+        if (name === 'deutsche post' || name === 'deutschepost') {
+            return `https://www.deutschepost.de/sendung/simpleQuery.html?form.sendungsnummer=${encodeURIComponent(value)}`;
+        }
+        return CARRIER_TRACKING[0].url(value);
+    }
+
+    function normalizeRecipientName(name) {
+        let value = String(name == null ? '' : name)
+            .trim()
+            .toLowerCase()
+            .replace(/ä/g, 'ae')
+            .replace(/ö/g, 'oe')
+            .replace(/ü/g, 'ue')
+            .replace(/ß/g, 'ss');
+        value = value.replace(/[.,;:()/\\-]/g, ' ');
+        value = value.replace(/[^a-z0-9\s]/g, ' ');
+        value = value.replace(/\s+/g, ' ').trim();
+
+        let changed = true;
+        while (changed && value) {
+            changed = false;
+            for (const salutation of SALUTATIONS) {
+                if (value === salutation) {
+                    value = '';
+                    changed = true;
+                    break;
+                }
+                if (value.startsWith(salutation + ' ')) {
+                    value = value.slice(salutation.length + 1).trim();
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return value.replace(/\s+/g, ' ').trim();
+    }
+
+    function isFuzzyNameMatch(normalizedA, normalizedB) {
+        if (!normalizedA || !normalizedB) return false;
+        if (normalizedA === normalizedB) return true;
+
+        const aTokens = normalizedA.split(' ').filter(Boolean);
+        const bTokens = normalizedB.split(' ').filter(Boolean);
+        if (!aTokens.length || !bTokens.length) return false;
+        if (aTokens.slice().reverse().join(' ') === bTokens.join(' ')) return true;
+
+        const aLast = aTokens[aTokens.length - 1];
+        const bLast = bTokens[bTokens.length - 1];
+        if (!aLast || aLast !== bLast) return false;
+
+        const aFirst = aTokens[0];
+        const bFirst = bTokens[0];
+        if (!aFirst || !bFirst) return false;
+        return aFirst.charAt(0) === bFirst.charAt(0);
+    }
+
+    function matchParcelToOrders(parcel, orders) {
+        const list = Array.isArray(orders) ? orders : [];
+        const rawName = parcel && (parcel.recipient || parcel.recipientName || parcel.buyer) || '';
+        const target = normalizeRecipientName(rawName);
+        if (!target) return { confidence: 'none', order: null, candidates: [] };
+
+        const exactMatches = list.filter((order) => order && normalizeRecipientName(order.buyer) === target);
+        if (exactMatches.length === 1) {
+            return { confidence: 'exact', order: exactMatches[0], candidates: exactMatches };
+        }
+        if (exactMatches.length > 1) {
+            return { confidence: 'ambiguous', order: exactMatches[0], candidates: exactMatches };
+        }
+
+        const fuzzyMatches = list.filter((order) => order && isFuzzyNameMatch(target, normalizeRecipientName(order.buyer)));
+        if (fuzzyMatches.length > 0) {
+            return { confidence: 'fuzzy', order: fuzzyMatches[0], candidates: fuzzyMatches };
+        }
+        return { confidence: 'none', order: null, candidates: [] };
+    }
+
+    function countryName(code) {
+        const key = String(code == null ? '' : code).trim().toUpperCase();
+        if (!key) return 'Deutschland';
+        if (key === 'GERMANY' || key === 'DEUTSCHLAND' || key === 'DE') return 'Deutschland';
+        if (COUNTRY_NAMES[key]) return COUNTRY_NAMES[key];
+        const names = Object.values(COUNTRY_NAMES);
+        const direct = names.find((name) => name.toUpperCase() === key);
+        return direct || 'Deutschland';
+    }
+
+    function normalizeText(value) {
+        return String(value == null ? '' : value)
+            .trim()
+            .toLowerCase()
+            .replace(/ä/g, 'ae')
+            .replace(/ö/g, 'oe')
+            .replace(/ü/g, 'ue')
+            .replace(/ß/g, 'ss')
+            .replace(/\s+/g, ' ');
+    }
+
+    function orderTitle(order) {
+        if (!order) return '';
+        if (order.item) return String(order.item);
+        const lineItems = Array.isArray(order.lineItems) ? order.lineItems : [];
+        return lineItems.map((item) => item && item.title).filter(Boolean).join(', ');
+    }
+
+    function isLoginHtml(html) {
+        return /loginpanel_txtBenutzername|loginpanel_btnLogin/i.test(String(html || ''));
+    }
+
+    function parseParcelsFromHtml(html) {
+        if (typeof DOMParser === 'undefined') throw new Error('DOMParser fehlt.');
+        const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+        const parcels = [];
+        doc.querySelectorAll('a.openpdf[dataid]').forEach((link) => {
+            if (link.closest && link.closest('#ContentPlaceHolder1_divRechnungenResult')) return;
+            const row = link.closest('tr');
+            if (!row) return;
+            const cells = Array.from(row.children).filter((cell) => String(cell.tagName || '').toUpperCase() === 'TD');
+            const readCell = (index) => {
+                const cell = cells[index];
+                if (!cell) return '';
+                const span = cell.querySelector('span[title]');
+                const raw = span ? span.getAttribute('title') : cell.textContent;
+                return String(raw == null ? '' : raw).trim();
+            };
+            const trackingNumber = readCell(0);
+            if (!trackingNumber) return;
+            parcels.push({
+                dataid: link.getAttribute('dataid') || '',
+                trackingNumber,
+                date: readCell(1),
+                sender: readCell(2),
+                recipient: readCell(3),
+                weight: readCell(4),
+                href: link.getAttribute('href') || ''
+            });
+        });
+        return parcels;
+    }
+
+    function resolvePdfUrl(href, dataid) {
+        if (href && href !== '#' && !/^javascript:/i.test(href)) {
+            try {
+                return new URL(href, PORTAL + LABELS_PATH).toString();
+            } catch (error) {
+            }
+        }
+        return PORTAL + '/portal/popups/showdata.aspx?type=pakete&dataid=' + encodeURIComponent(dataid || '');
+    }
+
+    // --- Browser-Teil (Engine und Kassen-Fenster) --------------------------
+
+    const N = (typeof window !== 'undefined' && window.SendPilotNative) ? window.SendPilotNative : null;
+    const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+
+    function sendMessage(message) {
+        if (!global.chrome || !global.chrome.runtime || typeof global.chrome.runtime.sendMessage !== 'function') {
+            return Promise.resolve({ ok: false, error: 'SendPilot-Brücke ist nicht verfügbar.' });
+        }
+        return Promise.resolve(global.chrome.runtime.sendMessage(message)).then((response) => response || { ok: false, error: 'Keine Antwort von SendPilot.' });
+    }
+
+    function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    async function waitFor(find, timeoutMs, intervalMs) {
+        const deadline = Date.now() + (timeoutMs || 10000);
+        const step = intervalMs || 200;
+        for (;;) {
+            let value = null;
+            try {
+                value = find();
+            } catch (error) {
+                value = null;
+            }
+            if (value) return value;
+            if (Date.now() > deadline) throw new Error('Zeitüberschreitung beim Warten auf das Portal.');
+            await sleep(step);
+        }
+    }
+
+    async function portalFetch(path) {
+        const response = await fetch(path, { credentials: 'same-origin' });
+        const html = await response.text();
+        return { html, status: response.status, url: response.url || path, login: isLoginHtml(html) };
+    }
+
+    function bytesToBase64(bytes) {
+        let binary = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(binary);
+    }
+
+    async function ensurePdfLib() {
+        if (!global.PDFLib) throw new Error('PDF-Bibliothek nicht geladen.');
+        return global.PDFLib;
+    }
+
+    /** Schneidet den DPD-Paketschein aus dem JasperReports-A4-Bogen aus. */
+    async function processLabelPdf(pdfBytes, mode) {
+        const pdfLib = await ensurePdfLib();
+        const srcDoc = await pdfLib.PDFDocument.load(pdfBytes);
+        const outDoc = await pdfLib.PDFDocument.create();
+        for (const srcPage of srcDoc.getPages()) {
+            const { width: srcW, height: srcH } = srcPage.getSize();
+            const boundingBox = {
+                left: 0,
+                bottom: Math.floor(srcH / 2),
+                right: Math.ceil(srcW / 2),
+                top: srcH
+            };
+            const embedded = await outDoc.embedPage(srcPage, boundingBox);
+            if (mode === 'a6_label') {
+                const a6 = outDoc.addPage([embedded.width, embedded.height]);
+                a6.drawPage(embedded, { x: 0, y: 0 });
+            } else {
+                const a4 = outDoc.addPage([srcW, srcH]);
+                a4.drawPage(embedded, {
+                    x: (srcW - embedded.width) / 2,
+                    y: (srcH - embedded.height) / 2,
+                    width: embedded.width,
+                    height: embedded.height
+                });
+            }
+        }
+        return await outDoc.save();
+    }
+
+    async function mergeLabelPdfs(pdfLib, buffers) {
+        const outDoc = await pdfLib.PDFDocument.create();
+        for (const bytes of buffers) {
+            const src = await pdfLib.PDFDocument.load(bytes);
+            for (const srcPage of src.getPages()) {
+                const embedded = await outDoc.embedPage(srcPage);
+                const page = outDoc.addPage([embedded.width, embedded.height]);
+                page.drawPage(embedded, { x: 0, y: 0 });
+            }
+        }
+        return await outDoc.save();
+    }
+
+    async function fetchPdf(url) {
+        const response = await fetch(url, { credentials: 'same-origin' });
+        if (!response.ok) throw new Error(`PDF konnte nicht geladen werden (HTTP ${response.status}).`);
+        return new Uint8Array(await response.arrayBuffer());
+    }
+
+    // --- Aktionen für die nativen Screens ----------------------------------
+
+    async function actionEbayOpenOrders(payload) {
+        return await sendMessage({
+            type: 'SENDPILOT_EBAY_GET_OPEN_ORDERS',
+            options: {
+                days: (payload && payload.days) || 30,
+                limit: (payload && payload.limit) || 50
+            }
+        });
+    }
+
+    async function actionSessionStatus() {
+        const page = await portalFetch(LABELS_PATH);
+        return { ok: true, loggedIn: !page.login };
+    }
+
+    async function actionLabelsList() {
+        const page = await portalFetch(LABELS_PATH);
+        if (page.login) return { ok: true, needsLogin: true, parcels: [] };
+
+        const rawParcels = parseParcelsFromHtml(page.html);
+        const reportedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_REPORTED' });
+        let reported = Array.isArray(reportedResp && reportedResp.reported) ? reportedResp.reported.slice() : [];
+        const shippedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_SHIPPED' });
+        const shipped = Array.isArray(shippedResp && shippedResp.shipped) ? shippedResp.shipped.slice() : [];
+
+        // Order-Titel frisch holen (90 Tage); Fehler blockieren die Liste nicht.
+        const syncResp = await sendMessage({ type: 'SENDPILOT_EBAY_SYNC', options: { unfulfilledOnly: false, days: 90, limit: 100 } });
+        const syncError = syncResp && syncResp.ok === true ? '' : ((syncResp && syncResp.error) || '');
+        const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+        const orders = Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [];
+
+        const reportedMap = new Map();
+        reported.forEach((entry) => {
+            const key = normalizeTracking(entry && entry.trackingNumber);
+            if (key) reportedMap.set(key, entry);
+        });
+        const shippedSet = new Set(shipped.map((nr) => normalizeTracking(nr)).filter(Boolean));
+
+        // Bereits an eBay gemeldete Zeilen erkennen (z. B. Meldung direkt auf ebay.de).
+        const reconcileCandidates = rawParcels.filter((parcel) => {
+            const key = normalizeTracking(parcel.trackingNumber);
+            if (reportedMap.has(key) || shippedSet.has(key)) return false;
+            const match = matchParcelToOrders(parcel, orders);
+            if (!match.order || !match.order.orderId || match.candidates.length > 1) return false;
+            return String(match.order.status || '').toUpperCase() === 'FULFILLED';
+        });
+        if (reconcileCandidates.length) {
+            try {
+                const orderIds = [...new Set(reconcileCandidates.map((parcel) => matchParcelToOrders(parcel, orders).order.orderId))];
+                const fulfillResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS', orderIds });
+                if (fulfillResp && fulfillResp.ok === true && Array.isArray(fulfillResp.fulfillments)) {
+                    const byTracking = new Map();
+                    fulfillResp.fulfillments.forEach((fulfillment) => {
+                        const key = normalizeTracking(fulfillment && fulfillment.trackingNumber);
+                        if (key) byTracking.set(key, fulfillment);
+                    });
+                    for (const parcel of reconcileCandidates) {
+                        const match = matchParcelToOrders(parcel, orders);
+                        const fulfillment = byTracking.get(normalizeTracking(parcel.trackingNumber));
+                        if (!fulfillment || fulfillment.orderId !== match.order.orderId) continue;
+                        const entry = {
+                            orderId: match.order.orderId,
+                            trackingNumber: parcel.trackingNumber,
+                            carrier: fulfillment.carrier || '',
+                            fulfillmentId: fulfillment.fulfillmentId || '',
+                            item: orderTitle(match.order),
+                            reportedAt: fulfillment.shippedDate || new Date().toISOString(),
+                            source: 'ebay-api'
+                        };
+                        await sendMessage({ type: 'SENDPILOT_EBAY_ADD_REPORTED', entry });
+                        reportedMap.set(normalizeTracking(parcel.trackingNumber), entry);
+                    }
+                }
+            } catch (error) {
+                // Abgleich ist nur Komfort.
+            }
+        }
+
+        const parcels = rawParcels.map((parcel) => {
+            const key = normalizeTracking(parcel.trackingNumber);
+            const reportedEntry = reportedMap.get(key) || null;
+            const isShipped = shippedSet.has(key);
+            const match = (reportedEntry || isShipped) ? { confidence: 'none', order: null } : matchParcelToOrders(parcel, orders);
+            const article = (reportedEntry && reportedEntry.item) || (match.order ? orderTitle(match.order) : '');
+            const status = reportedEntry ? 'reported' : (isShipped ? 'shipped' : 'open');
+            return {
+                dataid: parcel.dataid,
+                trackingNumber: parcel.trackingNumber,
+                date: parcel.date,
+                recipient: parcel.recipient,
+                weight: parcel.weight,
+                href: parcel.href,
+                status,
+                article,
+                orderId: (reportedEntry && reportedEntry.orderId) || (match.order && match.order.orderId) || '',
+                carrier: detectCarrierFromTracking(parcel.trackingNumber) || (reportedEntry && reportedEntry.carrier) || '',
+                confidence: reportedEntry ? 'reported' : match.confidence,
+                reportedAt: reportedEntry ? (reportedEntry.reportedAt || 0) : 0
+            };
+        });
+
+        return { ok: true, needsLogin: false, parcels, syncError };
+    }
+
+    async function actionLabelCandidates(payload) {
+        const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+        const orders = Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [];
+        const match = matchParcelToOrders({ recipient: payload && payload.recipient }, orders);
+        const candidates = (match.candidates || [])
+            .filter((order) => order && order.orderId)
+            .map((order) => ({
+                orderId: order.orderId,
+                item: orderTitle(order),
+                buyer: order.buyer || '',
+                createdDate: order.createdDate || '',
+                status: order.status || '',
+                total: order.total || '',
+                confidence: match.confidence
+            }));
+        return { ok: true, confidence: match.confidence, candidates };
+    }
+
+    async function actionLabelReport(payload) {
+        const orderId = String((payload && payload.orderId) || '').trim();
+        const trackingNumber = String((payload && payload.trackingNumber) || '').trim();
+        const shippingCarrierCode = String((payload && payload.shippingCarrierCode) || '').trim();
+        const pdfDataId = String((payload && payload.pdfDataId) || '').trim();
+        const item = String((payload && payload.item) || '').trim();
+        if (!orderId || !trackingNumber || !shippingCarrierCode) {
+            return { ok: false, error: 'Bestellung, Sendungsnummer und Versanddienst sind Pflicht.' };
+        }
+        const response = await sendMessage({
+            type: 'SENDPILOT_EBAY_CREATE_FULFILLMENT',
+            orderId, trackingNumber, shippingCarrierCode, pdfDataId, item
+        });
+        if (response && response.ok) {
+            await sendMessage({
+                type: 'SENDPILOT_EBAY_ADD_REPORTED',
+                entry: {
+                    orderId: response.orderId || orderId,
+                    trackingNumber,
+                    carrier: response.carrier || shippingCarrierCode,
+                    fulfillmentId: response.fulfillmentId || '',
+                    pdfDataId,
+                    item: response.item || item,
+                    reportedAt: response.reportedAt || new Date().toISOString()
+                }
+            });
+        }
+        return response || { ok: false, error: 'Keine Antwort von SendPilot.' };
+    }
+
+    async function actionLabelSetShipped(payload) {
+        const trackings = Array.isArray(payload && payload.trackings)
+            ? payload.trackings
+            : [payload && payload.trackingNumber];
+        const shipped = payload && payload.shipped === false ? false : true;
+        const response = await sendMessage({ type: 'SENDPILOT_EBAY_SET_SHIPPED', trackings, shipped });
+        return response || { ok: false, error: 'Keine Antwort von SendPilot.' };
+    }
+
+    async function actionLabelPdf(payload) {
+        const mode = payload && payload.mode ? payload.mode : 'a4_centered';
+        const dataid = payload && payload.dataid ? String(payload.dataid) : '';
+        const url = resolvePdfUrl(payload && payload.href, dataid);
+        const raw = await fetchPdf(url);
+        let bytes = raw;
+        if (mode !== 'original') bytes = await processLabelPdf(raw, mode);
+        const suffix = mode === 'a6_label' ? 'A6' : (mode === 'original' ? 'original' : 'zentriert');
+        const filename = `Paketschein_${dataid || 'pdf'}_${suffix}.pdf`;
+        const saved = N ? JSON.parse(N.savePdf(filename, bytesToBase64(bytes), Boolean(payload && payload.openAfter)) || '{}') : { ok: false, error: 'Speichern nicht verfügbar.' };
+        return saved;
+    }
+
+    async function actionLabelsPdfAll(payload) {
+        const items = Array.isArray(payload && payload.items) ? payload.items.filter((item) => item && item.dataid) : [];
+        if (!items.length) return { ok: false, error: 'Keine offenen Paketscheine zum Herunterladen.' };
+        const mode = payload && payload.mode === 'a6_label' ? 'a6_label' : 'a4_centered';
+        const pdfLib = await ensurePdfLib();
+        const processed = [];
+        for (const item of items) {
+            const raw = await fetchPdf(resolvePdfUrl(item.href, item.dataid));
+            processed.push(await processLabelPdf(raw, mode));
+        }
+        const merged = await mergeLabelPdfs(pdfLib, processed);
+        const filename = `Paketscheine_alle_neu_${mode === 'a6_label' ? 'A6' : 'A4'}.pdf`;
+        const saved = N ? JSON.parse(N.savePdf(filename, bytesToBase64(merged), false) || '{}') : { ok: false, error: 'Speichern nicht verfügbar.' };
+        return saved;
+    }
+
+    // --- Kassen-Fenster: Paketschein-Seite vorbefüllen ---------------------
+
+    function fillFieldById(id, value) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        // Keine synthetischen Events: Das Portal liest die Werte direkt beim
+        // Absenden und einzelne Event-Handler lösen ungewollte Postbacks aus.
+        el.value = value === null || value === undefined ? '' : String(value);
+    }
+
+    function setSelectByText(el, text) {
+        if (!el) return false;
+        const want = normalizeText(text);
+        if (!want) return false;
+        const options = Array.from(el.options || []);
+        const found = options.find((option) => normalizeText(option.value) === want)
+            || options.find((option) => normalizeText(option.textContent) === want)
+            || options.find((option) => normalizeText(option.textContent).startsWith(want));
+        if (!found) return false;
+        el.value = found.value;
+        return true;
+    }
+
+    function fillParty(suffix, data) {
+        const source = data || {};
+        setSelectByText(document.getElementById('ContentPlaceHolder1_ddlAnrede_' + suffix), source.salutation || 'Herr');
+        fillFieldById('ContentPlaceHolder1_txtName_' + suffix, source.name || '');
+        fillFieldById('ContentPlaceHolder1_txtZusatz_' + suffix, source.extra || '');
+        fillFieldById('ContentPlaceHolder1_txtStrasse_' + suffix, source.street || '');
+        fillFieldById('ContentPlaceHolder1_txtPLZ_' + suffix, source.zip || '');
+        fillFieldById('ContentPlaceHolder1_txtOrt_' + suffix, source.city || '');
+        setSelectByText(document.getElementById('ContentPlaceHolder1_ddlLand_' + suffix), countryName(source.country));
+        fillFieldById('ContentPlaceHolder1_txtAnsprechpartner_' + suffix, source.contact || source.name || '');
+        fillFieldById('ContentPlaceHolder1_txtEmail_' + suffix, source.email || '');
+        fillFieldById('ContentPlaceHolder1_txtTelefon_' + suffix, source.phone || '');
+    }
+
+    async function addPackage(pkg) {
+        const existing = document.querySelectorAll('#ContentPlaceHolder1_divPakete .divpaketitem[dataid]:not([dataid="0"])');
+        if (existing.length > 0) return;
+        const addBtn = document.querySelector('#ContentPlaceHolder1_btnAdd');
+        if (!addBtn) throw new Error('„Packstück hinzufügen" nicht gefunden.');
+        addBtn.click();
+
+        const frame = await waitFor(() => {
+            const candidate = document.querySelector('.popupcontent iframe');
+            if (!candidate) return null;
+            const src = String(candidate.getAttribute('src') || candidate.src || '');
+            if (!/addpackstueck\.aspx/i.test(src)) return null;
+            try {
+                if (!candidate.contentDocument || !candidate.contentDocument.getElementById('ContentPlaceHolder1_btnadd1')) return null;
+            } catch (error) {
+                return null;
+            }
+            return candidate;
+        }, 12000, 150);
+
+        const doc = frame.contentDocument;
+        const set = (id, value) => {
+            const el = doc.getElementById(id);
+            if (!el) return;
+            el.value = String(value);
+            ['input', 'change', 'blur'].forEach((type) => {
+                try { el.dispatchEvent(new Event(type, { bubbles: true })); } catch (error) { }
+            });
+        };
+        const laenge = Number(pkg.laenge) || 0;
+        const breite = Number(pkg.breite) || 0;
+        const hoehe = Number(pkg.hoehe) || 0;
+        const gewicht = Number(String(pkg.gewicht == null ? '' : pkg.gewicht).replace(',', '.')) || 0;
+        set('ContentPlaceHolder1_txtpophoehe', hoehe);
+        set('ContentPlaceHolder1_txtpopbreite', breite);
+        set('ContentPlaceHolder1_txtpoplaenge', laenge);
+        set('ContentPlaceHolder1_txtpopgewicht', String(gewicht).replace('.', ','));
+        set('ContentPlaceHolder1_txtGurtmass', laenge + 2 * breite + 2 * hoehe);
+
+        const anzahl = doc.getElementById('ContentPlaceHolder1_ddlAnzahl');
+        if (anzahl) {
+            anzahl.value = String(Math.min(10, Math.max(1, parseInt(pkg.anzahl, 10) || 1)));
+            try { anzahl.dispatchEvent(new Event('change', { bubbles: true })); } catch (error) { }
+        }
+        const no = doc.getElementById('ContentPlaceHolder1_rbSperrgutNo');
+        if (no && !no.checked) {
+            try { no.click(); } catch (error) { }
+            no.checked = true;
+            try { no.dispatchEvent(new Event('change', { bubbles: true })); } catch (error) { }
+        }
+        const hiddenSperrgut = doc.getElementById('ContentPlaceHolder1_hfSperrgut');
+        if (hiddenSperrgut) hiddenSperrgut.value = 'false';
+
+        doc.getElementById('ContentPlaceHolder1_btnadd1').click();
+
+        await waitFor(() => {
+            const tiles = document.querySelectorAll('#ContentPlaceHolder1_divMethoden .methodesitem, #ContentPlaceHolder1_divMethoden .methodesitem_sel');
+            return tiles.length > 0;
+        }, 25000, 250);
+    }
+
+    async function selectDpdForAllPackages() {
+        const container = document.getElementById('ContentPlaceHolder1_divMethoden');
+        if (!container) throw new Error('Versandmethoden fehlen.');
+        for (let round = 0; round < 10; round++) {
+            const groups = Array.from(container.querySelectorAll('.divpaketitem[dataid]'))
+                .filter((group) => group.getAttribute('dataid') !== '0');
+            const scopes = groups.length ? groups : [container];
+            let clicked = 0;
+            for (const group of scopes) {
+                const selected = group.querySelector('.methodesitem_sel');
+                if (selected && /DPD/i.test(selected.textContent || '')) continue;
+                const tiles = Array.from(group.querySelectorAll('.methodesitem'));
+                const dpdTile = tiles.find((tile) => /DPD/i.test(tile.textContent || ''));
+                if (dpdTile) {
+                    dpdTile.click();
+                    clicked += 1;
+                }
+            }
+            if (!clicked) break;
+            try {
+                await waitFor(() => {
+                    const current = document.getElementById('ContentPlaceHolder1_divMethoden') || container;
+                    const sel = current.querySelector('.methodesitem_sel');
+                    return sel && /DPD/i.test(sel.textContent || '') ? sel : null;
+                }, 8000, 200);
+            } catch (error) {
+            }
+            await sleep(350);
+        }
+        const current = document.getElementById('ContentPlaceHolder1_divMethoden') || container;
+        const groups = Array.from(current.querySelectorAll('.divpaketitem[dataid]'))
+            .filter((group) => group.getAttribute('dataid') !== '0');
+        const scopes = groups.length ? groups : [current];
+        const allDpd = scopes.every((group) => {
+            const selected = group.querySelector('.methodesitem_sel');
+            return selected && /DPD/i.test(selected.textContent || '');
+        });
+        const scope = current || document.body;
+        const match = String((scope.textContent || '')).match(/Gesamtbetrag:\s*([\d.,]+)\s*€/);
+        const selected = current.querySelector('.methodesitem_sel');
+        return {
+            ok: allDpd,
+            total: match ? `${match[1]} €` : '',
+            method: selected ? String(selected.textContent || '').replace(/\s+/g, ' ').trim() : ''
+        };
+    }
+
+    async function actionSheetPrepareLabel(payload) {
+        if (!document.getElementById('ContentPlaceHolder1_txtName_Empfaenger')) {
+            throw new Error('Die Paketschein-Seite ist nicht geladen.');
+        }
+        // Warten, bis die Portal-Skripte (jQuery-Handler) sicher gebunden sind.
+        await waitFor(() => document.readyState === 'complete', 8000, 100);
+        await sleep(200);
+        fillParty('Absender', payload.sender || {});
+        fillParty('Empfaenger', payload.recipient || {});
+        const product = document.getElementById('ContentPlaceHolder1_produkt_1');
+        if (product && !product.checked) {
+            try { product.click(); } catch (error) { }
+        }
+        await sleep(250);
+        await addPackage(payload.pkg || {});
+        const dpd = await selectDpdForAllPackages();
+        return { ok: true, dpdSelected: Boolean(dpd.ok), total: dpd.total, method: dpd.method };
+    }
+
+    // --- Dispatch ----------------------------------------------------------
+
+    const actions = {
+        'session.status': actionSessionStatus,
+        'ebay.openOrders': actionEbayOpenOrders,
+        'labels.list': actionLabelsList,
+        'labels.candidates': actionLabelCandidates,
+        'labels.report': actionLabelReport,
+        'labels.setShipped': actionLabelSetShipped,
+        'labels.pdf': actionLabelPdf,
+        'labels.pdfAll': actionLabelsPdfAll,
+        'sheet.prepareLabel': actionSheetPrepareLabel
+    };
+
+    async function dispatch(id, action, payloadJson) {
+        let result;
+        try {
+            const payload = payloadJson ? JSON.parse(payloadJson) : {};
+            const fn = actions[action];
+            if (typeof fn !== 'function') throw new Error('Unbekannte Aktion: ' + action);
+            result = await fn(payload || {});
+            if (!result || typeof result !== 'object') result = { ok: true };
+            else if (result.ok === undefined) result.ok = true;
+        } catch (error) {
+            result = { ok: false, error: String(error && error.message ? error.message : error) };
+        }
+        try {
+            if (N && typeof N.engineResult === 'function') N.engineResult(String(id), JSON.stringify(result));
+        } catch (error) {
+        }
+        return result;
+    }
+
+    if (isBrowser) {
+        window.SPApp = { dispatch, actions, PORTAL, PORTAL_URL, LABELS_PATH };
+    }
+
+    const exported = {
+        PORTAL, PORTAL_URL, LABELS_PATH,
+        normalizeTracking, detectCarrierFromTracking, getTrackingUrl,
+        normalizeRecipientName, isFuzzyNameMatch, matchParcelToOrders,
+        countryName, normalizeText, orderTitle, isLoginHtml, parseParcelsFromHtml,
+        resolvePdfUrl, bytesToBase64, actions, dispatch
+    };
+    if (typeof module !== 'undefined' && module.exports) module.exports = exported;
+    if (typeof global !== 'undefined') global.__spAdapterTest = exported;
+})(typeof window !== 'undefined' ? window : globalThis);

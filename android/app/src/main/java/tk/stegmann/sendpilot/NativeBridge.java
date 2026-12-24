@@ -148,6 +148,12 @@ public final class NativeBridge {
         activity.runOnUiThread(() -> activity.toast(message));
     }
 
+    /** Antwort einer Adapter-Aktion (Engine oder Kassen-Fenster) an Java. */
+    @JavascriptInterface
+    public void engineResult(String id, String json) {
+        activity.runOnUiThread(() -> activity.handleEngineResult(id, json));
+    }
+
     private static String readAll(InputStream in) throws IOException {
         try (InputStream stream = in; java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
