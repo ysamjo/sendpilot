@@ -106,6 +106,7 @@ public final class MainActivity extends ComponentActivity {
     private Runnable sheetOnClosed = null;
     private boolean sheetAdapterReady = false;
     private boolean pendingSheetSent = false;
+    private boolean sheetBridgeAttached = false;
 
     // --- eBay-OAuth ---
     private boolean authInProgress = false;
@@ -301,7 +302,6 @@ public final class MainActivity extends ComponentActivity {
         cookies.setAcceptThirdPartyCookies(sheetWebView, true);
 
         sheetWebView.setBackgroundColor(getColor(R.color.surface));
-        sheetWebView.addJavascriptInterface(new NativeBridge(this), "SendPilotNative");
 
         sheetWebView.setWebViewClient(new WebViewClient() {
             @Override
@@ -397,6 +397,16 @@ public final class MainActivity extends ComponentActivity {
         sheetWebView.evaluateJavascript(js, null);
     }
 
+    private void setSheetBridgeEnabled(boolean enabled) {
+        if (sheetWebView == null || sheetBridgeAttached == enabled) return;
+        if (enabled) {
+            sheetWebView.addJavascriptInterface(new NativeBridge(this), "SendPilotNative");
+        } else {
+            sheetWebView.removeJavascriptInterface("SendPilotNative");
+        }
+        sheetBridgeAttached = enabled;
+    }
+
     void openSheet(String title, String url, String action, JSONObject payload, Runnable onClosed) {
         sheetTitleView.setText(title);
         pendingSheetAction = action;
@@ -404,6 +414,8 @@ public final class MainActivity extends ComponentActivity {
         sheetOnClosed = onClosed;
         sheetAdapterReady = false;
         pendingSheetSent = false;
+        // JS-Brücke niemals an OAuth-/Fremdseiten hängen.
+        setSheetBridgeEnabled(!sheetForAuth && isPortalUrl(url));
         sheetOverlay.setVisibility(View.VISIBLE);
         sheetProgress.setVisibility(View.VISIBLE);
         sheetWebView.loadUrl(url);
@@ -413,6 +425,8 @@ public final class MainActivity extends ComponentActivity {
         if (sheetOverlay.getVisibility() != View.VISIBLE) return;
         sheetOverlay.setVisibility(View.GONE);
         sheetWebView.stopLoading();
+        sheetWebView.loadUrl("about:blank");
+        setSheetBridgeEnabled(false);
         pendingSheetAction = null;
         pendingSheetPayload = null;
         sheetAdapterReady = false;
@@ -454,6 +468,9 @@ public final class MainActivity extends ComponentActivity {
         authInProgress = false;
         sheetForAuth = false;
         sheetOverlay.setVisibility(View.GONE);
+        sheetWebView.stopLoading();
+        sheetWebView.loadUrl("about:blank");
+        setSheetBridgeEnabled(false);
         pendingSheetAction = null;
         pendingSheetPayload = null;
         sheetAdapterReady = false;
