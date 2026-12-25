@@ -60,7 +60,8 @@ android/app/src/main/java/tk/stegmann/sendpilot/
 android/app/src/main/assets/
   app-adapter.js          Aktions-API für die Screens (fetch/parse/Automatik im Portal)
   bridge.js               chrome.*-Shim + eBay-Logik (Port aus src/background.js) + Download/Print-Hooks
-  mobile.css              mobile Anpassungen nur für das Kassen-Fenster
+  mobile.css              mobile Anpassungen für Kassen-/Login-Fenster (löst das 1020-px-Layout auf,
+                          breite Tabellen scrollen horizontal)
 ```
 
 ### Portal-Engine und Adapter
@@ -89,6 +90,14 @@ Das Kassen-Fenster lädt `https://www.klick-n-schick.com/portal/paketschein/pake
 und injiziert `bridge.js`, `mobile.css` und `app-adapter.js`. Das Adapter-Füllen setzt
 Werte direkt (keine synthetischen Change-Events, die lösten Portal-Postbacks aus).
 Das Gewicht im Paket-Popup wird mit Dezimalkomma gesetzt.
+
+Das Portal ist desktopfest auf 1020 px ausgelegt. Im Portal-Fenster setzen Viewport-Meta
+und `mobile.css` das Layout auf Handybreite um: feste Seitenbreiten werden aufgelöst,
+Kopf und Menü kompakt, breite Tabellen (z. B. die Adresstabelle) stecken in einer
+horizontal scrollbaren Hülle (`.sp-table-wrap` mit Scroll-Hinweis). Die nativen Screens
+nutzen mindestens 44–48 dp große Touchziele, umbrechende Aktions-Chips (keine versteckten
+Horizontal-Scroller), größere Eingabefelder und eine auf 560 dp begrenzte, zentrierte
+Inhaltsbreite im Querformat.
 
 ### Was die Brücke ersetzt
 
