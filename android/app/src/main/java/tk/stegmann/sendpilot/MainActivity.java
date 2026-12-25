@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -21,6 +22,7 @@ import android.util.Base64;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -113,6 +115,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean authInProgress = false;
     private boolean expectingAuthResult = false;
     private boolean sheetForAuth = false;
+    private boolean sheetMobileInjected = false;
     private String pendingAuthCode = null;
     private String pendingAuthError = null;
 
@@ -146,6 +149,7 @@ public final class MainActivity extends ComponentActivity {
         pageProgress = findViewById(R.id.page_progress);
         screenTitle = findViewById(R.id.screen_title);
         screenSubtitle = findViewById(R.id.screen_subtitle);
+        applyCompactHeader();
         tabViews = new View[] {
             findViewById(R.id.tab_ebay),
             findViewById(R.id.tab_label),
@@ -295,7 +299,7 @@ public final class MainActivity extends ComponentActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(false);
+        settings.setLoadWithOverviewMode(true);
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setAllowFileAccess(false);
@@ -322,6 +326,7 @@ public final class MainActivity extends ComponentActivity {
                 sheetProgress.setProgress(0);
                 sheetAdapterReady = false;
                 pendingSheetSent = false;
+                sheetMobileInjected = false;
             }
 
             @Override
@@ -336,6 +341,12 @@ public final class MainActivity extends ComponentActivity {
             public void onProgressChanged(WebView view, int newProgress) {
                 sheetProgress.setProgress(newProgress);
                 sheetProgress.setVisibility(newProgress >= 100 ? View.INVISIBLE : View.VISIBLE);
+                // Viewport + mobile.css schon während des Ladens setzen, damit die
+                // Desktop-Portalseite nicht erst breit aufgebaut und dann umfließt.
+                if (!sheetMobileInjected && newProgress >= 30 && isPortalUrl(view.getUrl())) {
+                    sheetMobileInjected = true;
+                    view.evaluateJavascript(mobilePrepareScript(false), null);
+                }
             }
 
             @Override
@@ -374,21 +385,47 @@ public final class MainActivity extends ComponentActivity {
         return true;
     }
 
+    /**
+     * Skript für das Portal-Fenster: Viewport-Meta und mobile.css sicherstellen.
+     * Mit wrapTables werden zusätzlich breite Tabellen in scrollbare Hüllen gelegt.
+     */
+    private String mobilePrepareScript(boolean wrapTables) {
+        StringBuilder js = new StringBuilder();
+        js.append("(function(){try{")
+            .append("var h=document.head||document.getElementsByTagName('head')[0];if(!h)return;")
+            .append("var m=document.querySelector('meta[name=viewport]');")
+            .append("if(!m){m=document.createElement('meta');m.name='viewport';")
+            .append("m.content='width=device-width, initial-scale=1';h.appendChild(m);}")
+            .append("if(!document.getElementById('sp-mobile-style')){")
+            .append("var s=document.createElement('style');s.id='sp-mobile-style';s.textContent=")
+            .append(JSONObject.quote(loadMobileCss())).append(";h.appendChild(s);}");
+        if (wrapTables) {
+            js.append("var ts=document.querySelectorAll('table');")
+                .append("for(var i=0;i<ts.length;i++){var t=ts[i],p=t.parentNode;if(!p)continue;")
+                .append("if(p.classList&&p.classList.contains('sp-table-wrap'))continue;")
+                .append("var w=document.createElement('div');w.className='sp-table-wrap';")
+                .append("p.insertBefore(w,t);w.appendChild(t);}")
+                .append("var mark=function(){var ws=document.querySelectorAll('.sp-table-wrap');")
+                .append("for(var j=0;j<ws.length;j++){var e=ws[j];")
+                .append("if(e.scrollWidth>e.clientWidth+4)e.classList.add('sp-scrollable');")
+                .append("else e.classList.remove('sp-scrollable');}};")
+                .append("mark();setTimeout(mark,350);")
+                .append("if(!window.__spMobileResize){window.__spMobileResize=true;")
+                .append("window.addEventListener('resize',mark);}");
+        }
+        js.append("}catch(e){}})()");
+        return js.toString();
+    }
+
     private void injectSheetScripts(WebView view, String url) {
         if (url == null || !isPortalUrl(url)) return;
-        String css = loadMobileCss();
-        String cssScript = "(function(){if(document.getElementById('sp-mobile-style'))return;"
-            + "var h=document.head||document.getElementsByTagName('head')[0];if(!h)return;"
-            + "var m=document.querySelector('meta[name=viewport]');"
-            + "if(!m){m=document.createElement('meta');m.name='viewport';m.content='width=device-width, initial-scale=1';h.appendChild(m);}"
-            + "var s=document.createElement('style');s.id='sp-mobile-style';s.textContent="
-            + JSONObject.quote(css) + ";h.appendChild(s);})()";
-        view.evaluateJavascript(cssScript, null);
-        view.evaluateJavascript(loadBridgeScript(), unused ->
-            view.evaluateJavascript(loadAdapterScript(), unused2 -> {
-                sheetAdapterReady = true;
-                sendPendingSheetAction();
-            }));
+        sheetMobileInjected = true;
+        view.evaluateJavascript(mobilePrepareScript(true), unused ->
+            view.evaluateJavascript(loadBridgeScript(), unused2 ->
+                view.evaluateJavascript(loadAdapterScript(), unused3 -> {
+                    sheetAdapterReady = true;
+                    sendPendingSheetAction();
+                })));
     }
 
     private void sendPendingSheetAction() {
@@ -420,6 +457,7 @@ public final class MainActivity extends ComponentActivity {
         pendingSheetPayload = payload;
         sheetOnClosed = onClosed;
         sheetAdapterReady = false;
+        sheetMobileInjected = false;
         pendingSheetSent = false;
         // JS-Brücke niemals an OAuth-/Fremdseiten hängen.
         setSheetBridgeEnabled(!sheetForAuth && isPortalUrl(url));
@@ -625,6 +663,9 @@ public final class MainActivity extends ComponentActivity {
         });
 
         settingsDialog.show();
+        if (settingsDialog.getWindow() != null) {
+            settingsDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
         settingsStatus.setText(formatEbayStatus(ebayClient.statusFromPrefs()));
     }
 
@@ -708,7 +749,9 @@ public final class MainActivity extends ComponentActivity {
         edit.setHint(hint);
         edit.setText(value);
         edit.setSingleLine(true);
-        edit.setTextSize(15);
+        edit.setTextSize(16);
+        edit.setMinHeight(dp(48));
+        edit.setPadding(dp(10), dp(12), dp(10), dp(12));
         edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
             | (password ? android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD : 0));
         return edit;
@@ -751,6 +794,19 @@ public final class MainActivity extends ComponentActivity {
         } catch (Exception error) {
             return 0;
         }
+    }
+
+    /** Im Querformat die Unterzeile ausblenden, damit mehr Inhalt sichtbar bleibt. */
+    private void applyCompactHeader() {
+        if (screenSubtitle == null) return;
+        int heightDp = getResources().getConfiguration().screenHeightDp;
+        screenSubtitle.setVisibility(heightDp > 0 && heightDp < 480 ? View.GONE : View.VISIBLE);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyCompactHeader();
     }
 
     private void configureBackNavigation() {

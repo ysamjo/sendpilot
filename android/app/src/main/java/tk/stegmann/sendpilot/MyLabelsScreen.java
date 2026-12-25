@@ -6,7 +6,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -36,12 +35,13 @@ final class MyLabelsScreen {
         root = new ScrollView(activity);
         root.setFillViewport(true);
         root.setBackgroundColor(activity.getColor(R.color.bg));
-        content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
+        content = new Ui.ContentColumn(activity);
         int pad = Ui.dp(activity, 16);
         content.setPadding(pad, pad, pad, pad);
-        root.addView(content, new ScrollView.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView.LayoutParams contentParams = new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        contentParams.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(content, contentParams);
     }
 
     View getView() {
@@ -163,16 +163,13 @@ final class MyLabelsScreen {
             content.addView(hint);
         }
 
-        HorizontalScrollView batchScroll = new HorizontalScrollView(activity);
-        batchScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout batchRow = Ui.row(activity);
+        Ui.FlowLayout batchRow = Ui.flow(activity);
         batchRow.addView(actionChip("Alle neuen herunterladen", () -> batchDownload("a4_centered")));
         batchRow.addView(actionChip("Alle neuen A6", () -> batchDownload("a6_label")));
         if (open > 0) {
             batchRow.addView(actionChip("Alle offenen verschickt", this::batchShipped));
         }
-        batchScroll.addView(batchRow);
-        content.addView(batchScroll, Ui.wideMargin(0, activity, 4));
+        content.addView(batchRow, Ui.wideMargin(0, activity, 6));
 
         for (int i = 0; i < count; i++) {
             JSONObject parcel = parcels.optJSONObject(i);
@@ -215,9 +212,7 @@ final class MyLabelsScreen {
         trackingView.setTextIsSelectable(true);
         card.addView(trackingView);
 
-        HorizontalScrollView scroll = new HorizontalScrollView(activity);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = Ui.row(activity);
+        Ui.FlowLayout row = Ui.flow(activity);
         row.addView(actionChip("A4", () -> downloadPdf(parcel, "a4_centered", false)));
         row.addView(actionChip("A6", () -> downloadPdf(parcel, "a6_label", false)));
         row.addView(actionChip("Original", () -> downloadPdf(parcel, "original", false)));
@@ -228,17 +223,12 @@ final class MyLabelsScreen {
         } else if ("shipped".equals(status)) {
             row.addView(actionChip("Verschickt aufheben", () -> setShipped(parcel, false)));
         }
-        scroll.addView(row);
-        card.addView(scroll);
+        card.addView(row);
         return card;
     }
 
     private TextView actionChip(String label, Runnable action) {
         TextView chip = Ui.chip(activity, label);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.rightMargin = Ui.dp(activity, 8);
-        chip.setLayoutParams(params);
         chip.setOnClickListener(v -> action.run());
         return chip;
     }

@@ -1,5 +1,6 @@
 package tk.stegmann.sendpilot;
 
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -30,12 +31,13 @@ final class EbayImportScreen {
         root = new ScrollView(activity);
         root.setFillViewport(true);
         root.setBackgroundColor(activity.getColor(R.color.bg));
-        content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
+        content = new Ui.ContentColumn(activity);
         int pad = Ui.dp(activity, 16);
         content.setPadding(pad, pad, pad, pad);
-        root.addView(content, new ScrollView.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView.LayoutParams contentParams = new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        contentParams.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(content, contentParams);
     }
 
     View getView() {
@@ -94,13 +96,13 @@ final class EbayImportScreen {
             card.addView(message);
 
             if (needsSetup) {
-                LinearLayout buttons = Ui.row(activity);
+                Ui.FlowLayout buttons = Ui.flow(activity);
                 TextView connect = Ui.button(activity, "Mit eBay verbinden", true);
                 connect.setOnClickListener(v -> activity.connectEbay());
-                buttons.addView(connect, Ui.weighted(activity, 0, 4));
+                buttons.addView(connect);
                 TextView setup = Ui.button(activity, "Zugang einrichten", false);
                 setup.setOnClickListener(v -> activity.showEbaySettingsDialog());
-                buttons.addView(setup, Ui.weighted(activity, 4, 0));
+                buttons.addView(setup);
                 card.addView(buttons);
             } else {
                 TextView retry = Ui.button(activity, "Erneut versuchen", true);
@@ -170,13 +172,13 @@ final class EbayImportScreen {
             card.addView(metaView);
         }
 
-        LinearLayout buttons = Ui.row(activity);
+        Ui.FlowLayout buttons = Ui.flow(activity);
         TextView create = Ui.button(activity, "Paketschein erstellen", true);
         create.setOnClickListener(v -> activity.createLabelFromOrder(order));
-        buttons.addView(create, Ui.weighted(activity, 0, 4));
+        buttons.addView(create);
         TextView copy = Ui.button(activity, "Adresse kopieren", false);
         copy.setOnClickListener(v -> activity.copyToClipboard(addressBlock(order)));
-        buttons.addView(copy, Ui.weighted(activity, 4, 0));
+        buttons.addView(copy);
         card.addView(buttons);
         return card;
     }

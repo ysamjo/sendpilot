@@ -1,11 +1,12 @@
 package tk.stegmann.sendpilot;
 
 import android.content.SharedPreferences;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -64,12 +65,13 @@ final class LabelScreen {
         root = new ScrollView(activity);
         root.setFillViewport(true);
         root.setBackgroundColor(activity.getColor(R.color.bg));
-        content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
+        content = new Ui.ContentColumn(activity);
         int pad = Ui.dp(activity, 16);
         content.setPadding(pad, pad, pad, pad);
-        root.addView(content, new ScrollView.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView.LayoutParams contentParams = new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        contentParams.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(content, contentParams);
 
         banner = Ui.text(activity, "", 12.5f, activity.getColor(R.color.brand_blue));
         banner.setBackground(Ui.rounded(activity, activity.getColor(R.color.brand_blue_soft), 10, null, 0));
@@ -80,9 +82,7 @@ final class LabelScreen {
         // --- Paket ------------------------------------------------------------
         content.addView(Ui.sectionTitle(activity, "Paket"));
 
-        HorizontalScrollView presetScroll = new HorizontalScrollView(activity);
-        presetScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout presetRow = Ui.row(activity);
+        Ui.FlowLayout presetRow = Ui.flow(activity);
         for (String[] preset : PRESETS) {
             TextView chip = Ui.chip(activity, preset[0]);
             final String l = preset[1];
@@ -95,13 +95,9 @@ final class LabelScreen {
                 hoeheInput.setText(h);
                 gewichtInput.setText(g);
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            params.rightMargin = Ui.dp(activity, 8);
-            presetRow.addView(chip, params);
+            presetRow.addView(chip);
         }
-        presetScroll.addView(presetRow);
-        content.addView(presetScroll, Ui.wideMargin(0, activity, 10));
+        content.addView(presetRow, Ui.wideMargin(0, activity, 4));
 
         laengeInput = Ui.numberInput(activity, "Länge", false);
         breiteInput = Ui.numberInput(activity, "Breite", false);
@@ -121,7 +117,7 @@ final class LabelScreen {
         content.addView(weightRow, Ui.wideMargin(10, activity, 0));
 
         // --- Empfänger --------------------------------------------------------
-        content.addView(Ui.sectionTitle(activity, "Empfänger"));
+        content.addView(Ui.sectionTitle(activity, "Empfänger"), Ui.wideMargin(18, activity, 0));
         recipientSalutation = spinner(SALUTATIONS);
         recipientName = Ui.textInput(activity, "Vor- und Nachname");
         recipientExtra = Ui.textInput(activity, "optional");
@@ -143,14 +139,19 @@ final class LabelScreen {
         content.addView(Ui.field(activity, "Land *", recipientCountry), Ui.wideMargin(10, activity, 0));
 
         // --- Absender ---------------------------------------------------------
-        content.addView(Ui.sectionTitle(activity, "Absender"));
+        content.addView(Ui.sectionTitle(activity, "Absender"), Ui.wideMargin(18, activity, 0));
         senderSalutation = spinner(SALUTATIONS);
         senderName = Ui.textInput(activity, "Vor- und Nachname");
         senderExtra = Ui.textInput(activity, "optional");
         senderStreet = Ui.textInput(activity, "Straße und Hausnummer");
         senderZip = Ui.numberInput(activity, "PLZ", false);
         senderCity = Ui.textInput(activity, "Ort");
+        senderCity.setImeOptions(EditorInfo.IME_ACTION_DONE);
         senderCountry = spinner(Ui.COUNTRIES);
+
+        keepInViewOnFocus(laengeInput, breiteInput, hoeheInput, gewichtInput, anzahlInput,
+            recipientName, recipientExtra, recipientStreet, recipientZip, recipientCity,
+            senderName, senderExtra, senderStreet, senderZip, senderCity);
 
         LinearLayout senderRow1 = Ui.row(activity);
         senderRow1.addView(Ui.field(activity, "Anrede *", senderSalutation), Ui.weighted(activity, 0, 6));
@@ -185,11 +186,56 @@ final class LabelScreen {
         return root;
     }
 
+    private void keepInViewOnFocus(EditText... inputs) {
+        for (EditText input : inputs) {
+            input.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus) return;
+                root.postDelayed(() -> {
+                    if (!v.isFocused()) return;
+                    int[] inputLoc = new int[2];
+                    int[] rootLoc = new int[2];
+                    v.getLocationInWindow(inputLoc);
+                    root.getLocationInWindow(rootLoc);
+                    int top = inputLoc[1] - rootLoc[1];
+                    int bottom = top + v.getHeight();
+                    int breathing = Ui.dp(activity, 110);
+                    if (bottom + breathing > root.getHeight()) {
+                        root.smoothScrollBy(0, bottom + breathing - root.getHeight());
+                    } else if (top - breathing < 0) {
+                        root.smoothScrollBy(0, top - breathing);
+                    }
+                }, 280);
+            });
+        }
+    }
+
     private Spinner spinner(String[] values) {
         Spinner spinner = new Spinner(activity);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(activity, android.R.layout.simple_spinner_item, values);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(activity, android.R.layout.simple_spinner_item, values) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView view = (TextView) super.getView(position, convertView, parent);
+                view.setTextSize(15);
+                view.setTextColor(activity.getColor(R.color.text));
+                view.setGravity(Gravity.CENTER_VERTICAL);
+                view.setMinHeight(Ui.dp(activity, 48));
+                return view;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView view = (TextView) super.getDropDownView(position, convertView, parent);
+                view.setTextSize(16);
+                view.setTextColor(activity.getColor(R.color.text));
+                view.setGravity(Gravity.CENTER_VERTICAL);
+                view.setMinHeight(Ui.dp(activity, 48));
+                view.setPadding(Ui.dp(activity, 14), Ui.dp(activity, 12), Ui.dp(activity, 14), Ui.dp(activity, 12));
+                return view;
+            }
+        };
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinner.setAdapter(adapter);
+        spinner.setMinimumHeight(Ui.dp(activity, 48));
         return spinner;
     }
 
