@@ -151,6 +151,52 @@
             .replace(/\s+/g, ' ');
     }
 
+    function decodeHtmlEntities(value) {
+        return String(value == null ? '' : value)
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;|&apos;/gi, "'")
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&amp;/gi, '&');
+    }
+
+    function htmlAttr(tag, name) {
+        const pattern = new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i');
+        const match = String(tag || '').match(pattern);
+        if (!match) return '';
+        if (match[1] !== undefined) return match[1];
+        if (match[2] !== undefined) return match[2];
+        return match[3] || '';
+    }
+
+    /** Baut den POST-Body für das Login-Popup des Portals (ASP.NET-Formular). */
+    function buildLoginFormBody(html, username, password) {
+        const inputs = String(html || '').match(/<input\b[^>]*>/gi) || [];
+        const params = new URLSearchParams();
+        let hasUserField = false;
+        for (const tag of inputs) {
+            const name = htmlAttr(tag, 'name');
+            if (!name) continue;
+            if (name === 'ctl00$ContentPlaceHolder1$txtBenutzername') hasUserField = true;
+            if (htmlAttr(tag, 'type').toLowerCase() === 'hidden') {
+                params.append(name, htmlAttr(tag, 'value'));
+            }
+        }
+        if (!hasUserField) return '';
+        params.set('ctl00$ContentPlaceHolder1$txtBenutzername', String(username == null ? '' : username));
+        params.set('ctl00$ContentPlaceHolder1$txtPasswort', String(password == null ? '' : password));
+        params.set('ctl00$ContentPlaceHolder1$btnLogin', 'anmelden');
+        return params.toString();
+    }
+
+    /** Liest die Fehlermeldung aus der Login-Antwort des Portals. */
+    function parseLoginError(html) {
+        const match = String(html || '').match(/<[^>]*id=["']ContentPlaceHolder1_lblError["'][^>]*>([\s\S]*?)</i);
+        if (!match) return '';
+        return decodeHtmlEntities(match[1].replace(/<[^>]*>/g, '')).trim();
+    }
+
     function orderTitle(order) {
         if (!order) return '';
         if (order.item) return String(order.item);
@@ -321,6 +367,32 @@
         return { ok: true, loggedIn: !page.login };
     }
 
+    async function actionSessionLogin(payload) {
+        const username = String((payload && payload.username) || '').trim();
+        const password = String((payload && payload.password) || '');
+        if (!username || !password) {
+            return { ok: false, error: 'Benutzername und Passwort sind Pflicht.' };
+        }
+        const before = await actionSessionStatus();
+        if (before.loggedIn) return { ok: true, loggedIn: true };
+
+        const loginPath = '/portal/popups/login.aspx?action=redirect';
+        const page = await portalFetch(loginPath);
+        const body = buildLoginFormBody(page.html, username, password);
+        if (!body) return { ok: false, error: 'Login-Seite des Portals wurde nicht erkannt.' };
+
+        const response = await fetch(loginPath, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body
+        });
+        const html = await response.text();
+        const after = await actionSessionStatus();
+        if (after.loggedIn) return { ok: true, loggedIn: true };
+        return { ok: false, error: parseLoginError(html) || 'Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.' };
+    }
+
     async function actionLabelsList() {
         const page = await portalFetch(LABELS_PATH);
         if (page.login) return { ok: true, needsLogin: true, parcels: [] };
@@ -388,7 +460,8 @@
             const key = normalizeTracking(parcel.trackingNumber);
             const reportedEntry = reportedMap.get(key) || null;
             const isShipped = shippedSet.has(key);
-            const match = (reportedEntry || isShipped) ? { confidence: 'none', order: null } : matchParcelToOrders(parcel, orders);
+            const nameMatch = matchParcelToOrders(parcel, orders);
+            const match = (reportedEntry || isShipped) ? { confidence: 'none', order: null } : nameMatch;
             const article = (reportedEntry && reportedEntry.item) || (match.order ? orderTitle(match.order) : '');
             const status = reportedEntry ? 'reported' : (isShipped ? 'shipped' : 'open');
             return {
@@ -400,7 +473,8 @@
                 href: parcel.href,
                 status,
                 article,
-                orderId: (reportedEntry && reportedEntry.orderId) || (match.order && match.order.orderId) || '',
+                orderId: (reportedEntry && reportedEntry.orderId) || (match.order && match.order.orderId)
+                    || (nameMatch.order && nameMatch.order.orderId) || '',
                 carrier: detectCarrierFromTracking(parcel.trackingNumber) || (reportedEntry && reportedEntry.carrier) || '',
                 confidence: reportedEntry ? 'reported' : match.confidence,
                 reportedAt: reportedEntry ? (reportedEntry.reportedAt || 0) : 0
@@ -408,6 +482,33 @@
         });
 
         return { ok: true, needsLogin: false, parcels, syncError };
+    }
+
+    /** Eine Liste: eBay-Verkäufe (90 Tage) und Portal-Paketscheine zusammen. */
+    async function actionSalesList() {
+        const labels = await actionLabelsList();
+        if (labels.needsLogin) {
+            const syncResp = await sendMessage({
+                type: 'SENDPILOT_EBAY_SYNC',
+                options: { unfulfilledOnly: false, days: 90, limit: 100 }
+            });
+            const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+            return {
+                ok: true,
+                orders: Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [],
+                parcels: [],
+                needsLogin: true,
+                ebayError: syncResp && syncResp.ok === true ? '' : String((syncResp && syncResp.error) || '')
+            };
+        }
+        const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+        return {
+            ok: true,
+            orders: Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [],
+            parcels: Array.isArray(labels.parcels) ? labels.parcels : [],
+            needsLogin: false,
+            ebayError: labels.syncError || ''
+        };
     }
 
     async function actionLabelCandidates(payload) {
@@ -660,18 +761,35 @@
         return { ok: true, dpdSelected: Boolean(dpd.ok), total: dpd.total, method: dpd.method };
     }
 
+    /** Kasse im Hintergrund: Paketschein-Seite füllen und Login-Bedarf melden. */
+    async function actionCheckoutPrepare(payload) {
+        const result = await actionSheetPrepareLabel(payload || {});
+        const loginBox = document.getElementById('ContentPlaceHolder1_box_abschluss_noLogin');
+        const needsLogin = Boolean(loginBox && loginBox.offsetParent !== null);
+        return {
+            ok: result.ok,
+            dpdSelected: result.dpdSelected,
+            total: result.total,
+            method: result.method,
+            needsLogin
+        };
+    }
+
     // --- Dispatch ----------------------------------------------------------
 
     const actions = {
         'session.status': actionSessionStatus,
+        'session.login': actionSessionLogin,
         'ebay.openOrders': actionEbayOpenOrders,
         'labels.list': actionLabelsList,
+        'sales.list': actionSalesList,
         'labels.candidates': actionLabelCandidates,
         'labels.report': actionLabelReport,
         'labels.setShipped': actionLabelSetShipped,
         'labels.pdf': actionLabelPdf,
         'labels.pdfAll': actionLabelsPdfAll,
-        'sheet.prepareLabel': actionSheetPrepareLabel
+        'sheet.prepareLabel': actionSheetPrepareLabel,
+        'checkout.prepare': actionCheckoutPrepare
     };
 
     async function dispatch(id, action, payloadJson) {
@@ -702,7 +820,7 @@
         normalizeTracking, detectCarrierFromTracking, getTrackingUrl,
         normalizeRecipientName, isFuzzyNameMatch, matchParcelToOrders,
         countryName, normalizeText, orderTitle, isLoginHtml, parseParcelsFromHtml,
-        resolvePdfUrl, bytesToBase64, actions, dispatch
+        resolvePdfUrl, bytesToBase64, buildLoginFormBody, parseLoginError, actions, dispatch
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = exported;
     if (typeof global !== 'undefined') global.__spAdapterTest = exported;

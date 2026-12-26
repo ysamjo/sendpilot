@@ -19,9 +19,9 @@ import java.util.Locale;
 
 /**
  * Screen 2: Paketschein erstellen.
- * Natives Formular für Maße, Empfänger und Absender. Die Bestellung selbst
- * läuft im Portal-Fenster (Kasse/Login); der Adapter trägt dort alles ein,
- * legt das Packstück an und wählt DPD.
+ * Natives Formular für Maße, Empfänger und Absender. „Weiter zur Kasse“
+ * öffnet die native Kasse-Seite (CheckoutScreen); dort bereitet die Engine
+ * die Bestellung im Portal vor und wählt DPD.
  */
 final class LabelScreen {
     private static final String KEY_SENDER = "sendpilot.sender";
@@ -167,7 +167,8 @@ final class LabelScreen {
 
         TextView hint = Ui.text(activity,
             "Beim Weiter zur Kasse werden Maße, Absender und Empfänger an Klick-n-Schick übergeben. "
-                + "Das Packstück wird angelegt und DPD vorausgewählt. Anmelden und bezahlen im Portal-Fenster.",
+                + "Das Packstück wird angelegt und DPD vorausgewählt. Preis und Anmeldung stehen auf der Kasse-Seite; "
+                + "bezahlt wird im letzten Schritt im Portal-Fenster.",
             12.5f, activity.getColor(R.color.muted));
         hint.setPadding(0, Ui.dp(activity, 14), 0, Ui.dp(activity, 10));
         content.addView(hint);

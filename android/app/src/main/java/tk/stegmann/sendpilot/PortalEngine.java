@@ -164,6 +164,19 @@ final class PortalEngine {
         });
     }
 
+    /** Lädt eine Portalseite in der Engine und führt danach die Aktion aus. */
+    void callOnPage(String url, String action, JSONObject payload, Callback callback) {
+        PendingCall call = new PendingCall(action, payload, callback);
+        mainHandler.post(() -> {
+            ready = false;
+            injectGeneration++;
+            mainHandler.removeCallbacks(readyTimeoutTask);
+            queue.add(call);
+            mainHandler.postDelayed(readyTimeoutTask, READY_TIMEOUT_MS);
+            webView.loadUrl(url);
+        });
+    }
+
     private void dispatchCall(PendingCall call) {
         String id = String.valueOf(nextId.getAndIncrement());
         if (call.callback != null) pending.put(id, call.callback);

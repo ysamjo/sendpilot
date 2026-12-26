@@ -1,24 +1,23 @@
 # SendPilot für Android
 
 Native Android-App (`tk.stegmann.sendpilot`) für den Versandalltag auf dem Handy.
-Die drei Bereiche sind echte native Screens; das Klick-n-Schick-Portal steckt
+Die zwei Bereiche sind echte native Screens; das Klick-n-Schick-Portal steckt
 dahinter in einer versteckten Portal-Engine (WebView) mit einem Adapter, der
 dieselben Portal-Schritte automatisiert wie die Chrome-Extension. Die WebView
-wird nur sichtbar, wenn der Nutzer wirklich etwas im Portal tun muss (Login,
-Kasse/Bezahlen, eBay-Zustimmung).
+wird nur sichtbar, wenn der Nutzer wirklich etwas im Portal tun muss (Zahlung,
+Login-Fallback, eBay-Zustimmung).
 
 ## Aufbau
 
 - **Kopfleiste (weiß):** Bereichstitel, kurze Beschreibung, Aktualisieren, eBay-API-Einstellungen.
 - **Inhalt:** nativer Screen des aktiven Bereichs (Karten, Felder, Buttons, Chips).
-- **Untere Navigation** mit genau drei Bereichen (je 60 dp hoch, aktiver Bereich mit blauer
+- **Untere Navigation** mit genau zwei Bereichen (je 60 dp hoch, aktiver Bereich mit blauer
   Pille `#E8EEFF` und blauem Icon/Text):
 
 | Bereich | Screen | Zweck |
 | --- | --- | --- |
-| eBay-Import | `EbayImportScreen` | Offene eBay-Verkäufe als native Liste; „Paketschein erstellen“ übernimmt den Empfänger ins Formular, „Melden“ öffnet die Paketscheine mit passendem Vorschlag |
-| Paketschein | `LabelScreen` | Natives Formular für Absender (wird gespeichert), Empfänger und Maße/Gewicht; „Kasse öffnen“ öffnet das Portal-Fenster, der Adapter füllt alles aus, legt das Paket an und wählt DPD |
-| Meine Paketscheine | `MyLabelsScreen` | Native Liste der Portal-Paketscheine (kombiniert mit eBay-Bestellungen und Melde-/Verschickt-Status); PDF A4/A6/Original, Melden an eBay, als verschickt markieren, Sammel-Download/verschickt |
+| Verkäufe | `EbayImportScreen` | Eine Liste für eBay-Verkäufe und Paketscheine (letzte 90 Tage): offene Verkäufe mit „Paketschein kaufen“, Verkäufe mit Paketschein inkl. Sendungsnummer, Status, PDF A4/A6/Original, Melden und Verschickt; dazu weitere Paketscheine ohne eBay-Verkauf und Sammelaktionen |
+| Paketschein | `LabelScreen` | Natives Formular für Absender (wird gespeichert), Empfänger und Maße/Gewicht; „Weiter zur Kasse“ öffnet die native Kasse-Seite (`CheckoutScreen`), dort folgen Anmeldung, Preis und DPD, dann der Bezahlschritt im Portal-Fenster |
 
 ### Farben
 
@@ -49,26 +48,27 @@ mit Zahlenwerten. Kein Token, keine Verkaufsdaten in der URL.
 ```
 android/app/src/main/java/tk/stegmann/sendpilot/
   MainActivity.java       Rahmen: Header, Tabs, Screen-Container, Engine-Aufrufe,
-                          Portal-Fenster (Kasse, Login), eBay-OAuth, Einstellungen, Deep Link
+                          Portal-Fenster (Zahlung, Login), eBay-OAuth, Einstellungen, Deep Link
   PortalEngine.java       versteckte WebView auf klick-n-schick.com; hält die Portal-Sitzung
                           und führt Adapter-Aktionen aus (Queue + Rückruf)
   Ui.java                 native UI-Bausteine (Karten, Buttons, Chips, Felder, Ländernamen)
-  EbayImportScreen.java   offene eBay-Verkäufe
+  EbayImportScreen.java   Verkaufsliste: eBay-Verkäufe mit Paketschein-Spalte
+  LabelCard.java          Paketschein-Anzeige und -Aktionen (PDF, Melden, Verschickt, Sammelaktionen)
   LabelScreen.java        Paketschein-Formular, speichert den Absender
-  MyLabelsScreen.java     Paketschein-Liste inkl. PDF, Melden, Verschickt, Sammelaktionen
+  CheckoutScreen.java     native Kasse-Seite: Bestellübersicht, native Anmeldung, Preis/DPD
   NativeBridge.java       JS-Brücke: Speicher, HTTP zu api.ebay.com, Dateien, Außenlinks
 android/app/src/main/assets/
   app-adapter.js          Aktions-API für die Screens (fetch/parse/Automatik im Portal)
   bridge.js               chrome.*-Shim + eBay-Logik (Port aus src/background.js) + Download/Print-Hooks
-  mobile.css              mobile Anpassungen für Kassen-/Login-Fenster (löst das 1020-px-Layout auf,
-                          breite Tabellen scrollen horizontal)
+  mobile.css              mobile Anpassungen für das verbleibende Portal-Fenster (löst das 1020-px-Layout
+                          auf, breite Tabellen scrollen horizontal)
 ```
 
 ### Portal-Engine und Adapter
 
-Die Engine lädt `https://www.klick-n-schick.com/portal/meinklicknschick/meinepaketscheine`
-und injiziert beim Laden `bridge.js`, `src/vendor/pdf-lib.min.js` (beim Build aus `src/`
-mitkopiert) und `app-adapter.js`. Java ruft Aktionen über
+Die Engine lädt `https://www.klick-n-schick.com/portal/` und injiziert beim Laden
+`bridge.js`, `src/vendor/pdf-lib.min.js` (beim Build aus `src/` mitkopiert) und
+`app-adapter.js`. Java ruft Aktionen über
 `window.SPApp.dispatch(id, action, payloadJson)` auf; die Antwort kommt als
 `SendPilotNative.engineResult(id, json)` zurück.
 
@@ -77,27 +77,38 @@ Aktionen in `app-adapter.js`:
 | Aktion | Zweck |
 | --- | --- |
 | `session.status` | Login-Erkennung der Portal-Seite |
+| `session.login` | Anmeldung über das Login-Formular des Portals (POST per `fetch`), Rückgabe `loggedIn` oder Fehlermeldung |
 | `ebay.openOrders` | offene eBay-Verkäufe über die Brücke holen |
+| `sales.list` | eine Liste für die Verkäufe: eBay-Bestellungen (90 Tage) und Paketscheine aus `labels.list` zusammen zurückgeben |
 | `labels.list` | Paketscheine per same-origin `fetch` der Paketscheine-Seite parsen, mit eBay-Bestellungen (Namensabgleich) und Melde-/Verschickt-Speicher zusammenführen |
 | `labels.candidates` | passende eBay-Bestellungen zu einem Paketschein vorschlagen |
 | `labels.report` | Sendungsnummer an eBay melden (Fulfillment) |
 | `labels.setShipped` | Paketschein lokal als verschickt markieren |
 | `labels.pdf` | PDF laden, per pdf-lib auf A4 zentriert / A6 / Original zuschneiden und speichern |
 | `labels.pdfAll` | mehrere neue Paketscheine zu einem PDF zusammenführen und speichern |
-| `sheet.prepareLabel` | im sichtbaren Kassen-Fenster Absender/Empfänger füllen, Paket per Popup `addpackstueck.aspx` anlegen und DPD für alle Pakete wählen; liefert Betrag und Methode zurück |
+| `checkout.prepare` | in der versteckten Engine die Paketschein-Seite mit Absender/Empfänger/Paket füllen, DPD wählen und `needsLogin`, Betrag und Methode zurückgeben |
+| `sheet.prepareLabel` | im sichtbaren Portal-Fenster dasselbe für den letzten Bezahlschritt vorbereiten (Absender/Empfänger, Paket, DPD) |
 
-Das Kassen-Fenster lädt `https://www.klick-n-schick.com/portal/paketschein/paketversand`
-und injiziert `bridge.js`, `mobile.css` und `app-adapter.js`. Das Adapter-Füllen setzt
-Werte direkt (keine synthetischen Change-Events, die lösten Portal-Postbacks aus).
-Das Gewicht im Paket-Popup wird mit Dezimalkomma gesetzt.
+Die Kasse ist eine eigene native Seite (`CheckoutScreen`). Ablauf:
+1. „Weiter zur Kasse“ öffnet `CheckoutScreen`; die Engine lädt im Hintergrund
+   `https://www.klick-n-schick.com/portal/paketschein/paketversand` und führt
+   `checkout.prepare` aus.
+2. Die Seite zeigt Bestellübersicht, Preis und DPD-Status. Ohne Portal-Login
+   erscheint ein natives Anmeldeformular (`session.login`); das Passwort wird nur
+   an das Portal geschickt und nicht gespeichert.
+3. „Weiter zur Zahlung“ öffnet das Portal-Fenster auf der Paketschein-Seite
+   (`sheet.prepareLabel`), dort werden Bestellung und Zahlung abgeschlossen.
 
-Das Portal ist desktopfest auf 1020 px ausgelegt. Im Portal-Fenster setzen Viewport-Meta
-und `mobile.css` das Layout auf Handybreite um: feste Seitenbreiten werden aufgelöst,
-Kopf und Menü kompakt, breite Tabellen (z. B. die Adresstabelle) stecken in einer
-horizontal scrollbaren Hülle (`.sp-table-wrap` mit Scroll-Hinweis). Die nativen Screens
-nutzen mindestens 44–48 dp große Touchziele, umbrechende Aktions-Chips (keine versteckten
-Horizontal-Scroller), größere Eingabefelder und eine auf 560 dp begrenzte, zentrierte
-Inhaltsbreite im Querformat.
+Das Adapter-Füllen setzt Werte direkt (keine synthetischen Change-Events, die lösten
+Portal-Postbacks aus). Das Gewicht im Paket-Popup wird mit Dezimalkomma gesetzt.
+
+Das Portal ist desktopfest auf 1020 px ausgelegt. Nur noch im verbleibenden Portal-Fenster
+(Zahlung, Login-Fallback) setzen Viewport-Meta und `mobile.css` das Layout auf Handybreite
+um: feste Seitenbreiten werden aufgelöst, Kopf und Menü kompakt, breite Tabellen (z. B. die
+Adresstabelle) stecken in einer horizontal scrollbaren Hülle (`.sp-table-wrap` mit
+Scroll-Hinweis). Die nativen Screens nutzen mindestens 44–48 dp große Touchziele,
+umbrechende Aktions-Chips (keine versteckten Horizontal-Scroller), größere Eingabefelder
+und eine auf 560 dp begrenzte, zentrierte Inhaltsbreite im Querformat.
 
 ### Was die Brücke ersetzt
 
@@ -156,11 +167,12 @@ node tests/android-adapter.test.js
 - Die App automatisiert eine fremde Website. Änderungen an Klick-n-Schick können
   Adapter oder Layout brechen. Einspritzen kann gegen deren AGB verstoßen;
   Play-Store-Veröffentlichung ist nicht vorgesehen.
-- Klick-n-Schick muss in der App einmal angemeldet werden (eigenes Portal-Fenster,
-  eigene WebView-Sitzung).
-- Der Kassen-/Login-Schritt und „Meine Paketscheine“ mit echten Daten brauchen einen
+- Klick-n-Schick muss in der App einmal angemeldet werden (native Anmeldung in
+  `CheckoutScreen` oder im Portal-Fenster; eigene WebView-Sitzung).
+- Der Zahl-Schritt und die Paketschein-Liste mit echten Daten brauchen einen
   angemeldeten Portal-Zugang; ohne Login liefert `labels.list` `needsLogin: true`.
 - Captcha/Bot-Schutz auf dem Portal kann Automatik blockieren.
 - Nur Android 10+ (MediaStore-Downloads ohne Speicherberechtigung).
 - Externe Zahlungsseiten öffnen im Systembrowser. Nach der Zahlung in der App
-  aktualisieren, dann erscheint der Paketschein unter „Meine Paketscheine“.
+  aktualisieren, dann erscheint der Paketschein direkt beim Verkauf (oder unter
+  „Weitere Paketscheine“).

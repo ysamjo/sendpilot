@@ -44,7 +44,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="1dp"
-                    android:text="Offene Verkäufe von eBay"
+                    android:text="eBay-Verkäufe und Paketscheine"
                     android:textColor="@color/muted"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -168,37 +168,6 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <LinearLayout
-                android:id="@+id/tab_mine"
-                android:layout_width="0dp"
-                android:layout_height="60dp"
-                android:layout_marginStart="2dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_tab_item"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:duplicateParentState="true"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_receipt"
-                    android:tint="@color/tab_icon" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:duplicateParentState="true"
-                    android:fontFamily="sans-serif-medium"
-                    android:maxLines="1"
-                    android:text="@string/tab_mine"
-                    android:textColor="@color/tab_text"
-                    android:textSize="11sp" />
-            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -209,7 +178,7 @@
         android:layout_height="1dp"
         android:alpha="0" />
 
-    <!-- Sichtbares Portal-Fenster: nur für Login, Kasse und eBay-Anmeldung. -->
+    <!-- Sichtbares Portal-Fenster: nur für Zahlung, Login-Fallback und eBay-Anmeldung. -->
     <LinearLayout
         android:id="@+id/sheet_overlay"
         android:layout_width="match_parent"
