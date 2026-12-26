@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SendPilot</string>
-    <string name="tab_ebay">eBay-Import</string>
+    <string name="tab_ebay">Verkäufe</string>
     <string name="tab_label">Paketschein</string>
-    <string name="tab_mine">Meine Paketscheine</string>
     <string name="action_refresh">Aktualisieren</string>
     <string name="action_settings">eBay-API-Einstellungen</string>
 </resources>

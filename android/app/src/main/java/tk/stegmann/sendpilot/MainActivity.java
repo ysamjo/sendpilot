@@ -54,13 +54,13 @@ import java.io.OutputStream;
 import java.util.Locale;
 
 /**
- * SendPilot für Android – App-Rahmen mit drei nativen Screens:
- *  1. EbayImportScreen  (offene eBay-Verkäufe, Label starten)
+ * SendPilot für Android – App-Rahmen mit zwei nativen Screens:
+ *  1. EbayImportScreen  (eBay-Verkäufe mit Paketschein-Spalte)
  *  2. LabelScreen       (Maße, Empfänger, Absender)
- *  3. MyLabelsScreen    (Paketscheine, PDF, eBay-Meldung)
  *
- * Die Klick-n-Schick-Portalseiten laufen nur noch im Hintergrund (PortalEngine)
- * und in einem sichtbaren Fenster (sheetOverlay) für Login, Kasse und eBay-Login.
+ * Die Klick-n-Schick-Portalseiten laufen im Hintergrund (PortalEngine) und in
+ * einem sichtbaren Fenster (sheetOverlay) für Zahlung, Login-Fallback und eBay-Login.
+ * Die Kasse selbst ist die native Seite CheckoutScreen.
  */
 public final class MainActivity extends ComponentActivity {
     private static final String TAG = "SendPilot";
@@ -69,14 +69,12 @@ public final class MainActivity extends ComponentActivity {
     static final String LABEL_URL = BASE_URL + "/portal/paketschein/paketversand";
 
     private static final String[] TAB_TITLES = {
-        "eBay-Import",
-        "Paketschein erstellen",
-        "Meine Paketscheine"
+        "Verkäufe",
+        "Paketschein erstellen"
     };
     private static final String[] TAB_SUBTITLES = {
-        "Offene Verkäufe von eBay",
-        "Maße, Empfänger und Versand",
-        "Status, PDF und eBay-Meldung"
+        "eBay-Verkäufe und Paketscheine",
+        "Maße, Empfänger und Versand"
     };
 
     private static final String KEY_CONFIG = "sendpilot.ebay.api";
@@ -99,11 +97,11 @@ public final class MainActivity extends ComponentActivity {
 
     private EbayImportScreen ebayScreen;
     private LabelScreen labelScreen;
-    private MyLabelsScreen labelsScreen;
+    private CheckoutScreen checkoutScreen;
 
     private int currentTab = -1;
 
-    // --- sichtbares Portal-Fenster (Login/Kasse/Auth) ---
+    // --- sichtbares Portal-Fenster (Zahlung/Login-Fallback/Auth) ---
     private String pendingSheetAction = null;
     private JSONObject pendingSheetPayload = null;
     private Runnable sheetOnClosed = null;
@@ -152,8 +150,7 @@ public final class MainActivity extends ComponentActivity {
         applyCompactHeader();
         tabViews = new View[] {
             findViewById(R.id.tab_ebay),
-            findViewById(R.id.tab_label),
-            findViewById(R.id.tab_mine)
+            findViewById(R.id.tab_label)
         };
 
         findViewById(R.id.btn_refresh).setOnClickListener(v -> refreshCurrentTab());
@@ -166,8 +163,7 @@ public final class MainActivity extends ComponentActivity {
         FrameLayout container = findViewById(R.id.screen_container);
         ebayScreen = new EbayImportScreen(this);
         labelScreen = new LabelScreen(this);
-        labelsScreen = new MyLabelsScreen(this);
-        screenViews = new View[] { ebayScreen.getView(), labelScreen.getView(), labelsScreen.getView() };
+        screenViews = new View[] { ebayScreen.getView(), labelScreen.getView() };
         for (View screenView : screenViews) {
             screenView.setVisibility(View.GONE);
             container.addView(screenView, new FrameLayout.LayoutParams(
@@ -177,6 +173,7 @@ public final class MainActivity extends ComponentActivity {
         ebayClient = new EbayClient(this);
         setupEngine();
         setupSheet();
+        setupCheckout();
         configureBackNavigation();
 
         if (!handleDeepLink(getIntent())) {
@@ -196,6 +193,17 @@ public final class MainActivity extends ComponentActivity {
         engine = new PortalEngine(this, engineWebView);
     }
 
+    private void setupCheckout() {
+        checkoutScreen = new CheckoutScreen(this);
+        View checkoutView = checkoutScreen.getView();
+        FrameLayout rootContainer = findViewById(R.id.root_container);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        int sheetIndex = rootContainer.indexOfChild(sheetOverlay);
+        if (sheetIndex >= 0) rootContainer.addView(checkoutView, sheetIndex, params);
+        else rootContainer.addView(checkoutView, params);
+    }
+
     private PortalEngine.Callback progressCallback(PortalEngine.Callback callback) {
         return result -> {
             pageProgress.setVisibility(View.INVISIBLE);
@@ -208,9 +216,9 @@ public final class MainActivity extends ComponentActivity {
         engine.call(action, payload, progressCallback(callback));
     }
 
-    void loadOpenEbayOrders(int days, int limit, PortalEngine.Callback callback) {
+    void engineCallOnPage(String url, String action, JSONObject payload, PortalEngine.Callback callback) {
         pageProgress.setVisibility(View.VISIBLE);
-        ebayClient.getOpenOrders(days, limit, progressCallback(callback));
+        engine.callOnPage(url, action, payload, progressCallback(callback));
     }
 
     void handleEngineResult(String id, String json) {
@@ -252,14 +260,11 @@ public final class MainActivity extends ComponentActivity {
         screenTitle.setText(TAB_TITLES[index]);
         screenSubtitle.setText(TAB_SUBTITLES[index]);
         if (index == 0) ebayScreen.onShown();
-        else if (index == 2) labelsScreen.onShown();
     }
 
     private void refreshCurrentTab() {
         if (currentTab == 0) {
             ebayScreen.refresh();
-        } else if (currentTab == 2) {
-            labelsScreen.refresh();
         } else if (currentTab == 1) {
             toast("Maße und Empfänger stehen direkt im Formular.");
         }
@@ -271,16 +276,27 @@ public final class MainActivity extends ComponentActivity {
     }
 
     void startLabelOrder(JSONObject payload) {
-        openSheet("Kasse · Klick-n-Schick", LABEL_URL, "sheet.prepareLabel", payload, () -> {
-            labelsScreen.invalidate();
-            if (currentTab == 2) labelsScreen.refresh();
+        checkoutScreen.open(payload);
+    }
+
+    /** Letzter Schritt: Bestellung abschließen und bezahlen im Portal-Fenster. */
+    void openCheckoutPayment(JSONObject payload) {
+        if (checkoutScreen != null) checkoutScreen.close();
+        openSheet("Zahlung · Klick-n-Schick", LABEL_URL, "sheet.prepareLabel", payload, () -> {
+            ebayScreen.invalidate();
+            if (currentTab == 0) ebayScreen.refresh();
         });
     }
 
     void openPortalLogin() {
+        openPortalLogin(null);
+    }
+
+    void openPortalLogin(Runnable onClosed) {
         openSheet("Klick-n-Schick Login", PORTAL_URL, null, null, () -> {
-            labelsScreen.invalidate();
-            if (currentTab == 2) labelsScreen.refresh();
+            ebayScreen.invalidate();
+            if (currentTab == 0) ebayScreen.refresh();
+            if (onClosed != null) onClosed.run();
         });
     }
 
@@ -815,6 +831,10 @@ public final class MainActivity extends ComponentActivity {
             public void handleOnBackPressed() {
                 if (sheetOverlay.getVisibility() == View.VISIBLE) {
                     closeSheet();
+                    return;
+                }
+                if (checkoutScreen != null && checkoutScreen.isOpen()) {
+                    checkoutScreen.close();
                     return;
                 }
                 if (currentTab != 0) {

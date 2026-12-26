@@ -104,4 +104,28 @@ check('bytesToBase64 kodiert PDF-Bytes', () => {
     assert.strictEqual(adapter.bytesToBase64(new Uint8Array([37, 80, 68, 70])), 'JVBERg==');
 });
 
+check('buildLoginFormBody übernimmt versteckte Felder und Zugangsdaten', () => {
+    const html = '<form><input type="hidden" name="__VIEWSTATE" value="abc+/=" />'
+        + '<input type="hidden" name="__EVENTVALIDATION" value="xyz" />'
+        + '<input name="ctl00$ContentPlaceHolder1$txtBenutzername" type="text" />'
+        + '<input name="ctl00$ContentPlaceHolder1$txtPasswort" type="password" />'
+        + '<input type="submit" name="ctl00$ContentPlaceHolder1$btnLogin" value="anmelden" /></form>';
+    const body = adapter.buildLoginFormBody(html, 'nutzer@example.de', 'geheim & 1');
+    const params = new URLSearchParams(body);
+    assert.strictEqual(params.get('__VIEWSTATE'), 'abc+/=');
+    assert.strictEqual(params.get('__EVENTVALIDATION'), 'xyz');
+    assert.strictEqual(params.get('ctl00$ContentPlaceHolder1$txtBenutzername'), 'nutzer@example.de');
+    assert.strictEqual(params.get('ctl00$ContentPlaceHolder1$txtPasswort'), 'geheim & 1');
+    assert.strictEqual(params.get('ctl00$ContentPlaceHolder1$btnLogin'), 'anmelden');
+    assert.strictEqual(adapter.buildLoginFormBody('<html></html>', 'a', 'b'), '');
+});
+
+check('parseLoginError liest die Fehlermeldung', () => {
+    assert.strictEqual(
+        adapter.parseLoginError('<span id="ContentPlaceHolder1_lblError" class="lblError">Benutzername oder Passwort falsch</span>'),
+        'Benutzername oder Passwort falsch'
+    );
+    assert.strictEqual(adapter.parseLoginError('<html></html>'), '');
+});
+
 console.log(`\n${passed} Tests bestanden.`);
