@@ -204,6 +204,33 @@
         return lineItems.map((item) => item && item.title).filter(Boolean).join(', ');
     }
 
+    /** Formatiert den eBay-Auktionstitel für den PDF-Rand (inkl. Stückzahl & Mehrfach-Positionen). */
+    function formatOrderPdfTitle(order) {
+        if (!order) return '';
+        const lineItems = Array.isArray(order.lineItems)
+            ? order.lineItems.filter((li) => li && String(li.title || '').trim())
+            : [];
+        if (lineItems.length > 1) {
+            return lineItems
+                .map((li) => {
+                    const qty = Number(li.quantity) || 1;
+                    const title = String(li.title).trim();
+                    return qty > 1 ? `${qty}x ${title}` : title;
+                })
+                .join(' | ');
+        }
+        if (lineItems.length === 1) {
+            const li = lineItems[0];
+            const qty = Number(li.quantity) || 1;
+            const title = String(li.title).trim();
+            return qty > 1 ? `${qty}x ${title}` : title;
+        }
+        const item = String(order.item || '').trim();
+        if (!item) return '';
+        const qty = Number(order.quantity) || 1;
+        return qty > 1 ? `${qty}x ${item}` : item;
+    }
+
     function isLoginHtml(html) {
         return /loginpanel_txtBenutzername|loginpanel_btnLogin/i.test(String(html || ''));
     }
@@ -301,11 +328,171 @@
         return global.PDFLib;
     }
 
+    /** Bereinigt einen Titel für pdf-lib (WinAnsi/StandardFonts-sicher). */
+    function sanitizePdfText(text, font) {
+        const cleaned = String(text == null ? '' : text)
+            .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+            .replace(/[\u2010-\u2012\u2212]/g, '-')
+            .replace(/[\u00A0\s]+/g, ' ')
+            .trim();
+        if (!cleaned) return '';
+        if (!font || typeof font.encodeText !== 'function') return cleaned;
+        try {
+            font.encodeText(cleaned);
+            return cleaned;
+        } catch (error) {
+            let out = '';
+            for (const ch of Array.from(cleaned)) {
+                try {
+                    font.encodeText(ch);
+                    out += ch;
+                } catch (charError) {
+                    const fallback = ch.normalize('NFKD')
+                        .replace(/[\u0300-\u036f]/g, '')
+                        .replace(/[^\x20-\x7E]/g, '');
+                    if (fallback) out += fallback;
+                }
+            }
+            return out.replace(/\s+/g, ' ').trim();
+        }
+    }
+
+    /** Bricht Text anhand der echten Font-Breite auf maximal maxLines Zeilen um. */
+    function wrapPdfText(text, font, fontSize, maxWidth, maxLines) {
+        const value = String(text == null ? '' : text).trim();
+        if (!value || !font || typeof font.widthOfTextAtSize !== 'function') return [];
+        if (!(maxWidth > 0) || !(maxLines > 0)) return [];
+
+        const measure = (s) => font.widthOfTextAtSize(s, fontSize);
+        const truncate = (s) => {
+            const chars = Array.from(String(s || ''));
+            if (measure('...') > maxWidth) return '';
+            while (chars.length > 0 && measure(chars.join('') + '...') > maxWidth) {
+                chars.pop();
+            }
+            return chars.length ? chars.join('').trimEnd() + '...' : '';
+        };
+
+        const words = value.split(' ').filter(Boolean);
+        const lines = [];
+        let current = '';
+
+        for (let i = 0; i < words.length; i++) {
+            const word = words[i];
+            if (!current) {
+                if (measure(word) <= maxWidth) {
+                    current = word;
+                    continue;
+                }
+                const chars = Array.from(word);
+                let chunk = '';
+                for (let c = 0; c < chars.length; c++) {
+                    const next = chunk + chars[c];
+                    if (measure(next) <= maxWidth) {
+                        chunk = next;
+                        continue;
+                    }
+                    if (lines.length === maxLines - 1) {
+                        const rest = chunk + chars.slice(c).join('');
+                        const truncated = truncate(rest);
+                        if (truncated) lines.push(truncated);
+                        return lines;
+                    }
+                    if (chunk) {
+                        lines.push(chunk);
+                        chunk = chars[c];
+                    } else {
+                        lines.push(chars[c]);
+                        chunk = '';
+                    }
+                }
+                current = chunk;
+                continue;
+            }
+
+            const candidate = current + ' ' + word;
+            if (measure(candidate) <= maxWidth) {
+                current = candidate;
+                continue;
+            }
+
+            if (lines.length === maxLines - 1) {
+                const remaining = [candidate].concat(words.slice(i + 1)).join(' ');
+                const truncated = truncate(remaining);
+                if (truncated) lines.push(truncated);
+                return lines;
+            }
+
+            lines.push(current);
+            current = '';
+            i -= 1;
+        }
+
+        if (current && lines.length < maxLines) {
+            lines.push(current);
+        }
+        return lines.slice(0, maxLines);
+    }
+
+    /** Zeichnet den eBay-Auktionstitel dezent in den oberen Rand der Label-Seite. */
+    function drawTitleOnLabelPage(page, pdfLib, font, rawTitle, mode, layout) {
+        if (!page || !pdfLib || !font || typeof page.drawText !== 'function') return;
+        const pageW = layout && Number.isFinite(layout.pageW) ? layout.pageW : 0;
+        const pageH = layout && Number.isFinite(layout.pageH) ? layout.pageH : 0;
+        if (!(pageW > 40 && pageH > 24)) return;
+
+        const safeTitle = sanitizePdfText(rawTitle, font);
+        if (!safeTitle) return;
+
+        const color = typeof pdfLib.rgb === 'function' ? pdfLib.rgb(0.18, 0.18, 0.18) : undefined;
+        if (mode === 'a6_label') {
+            const marginX = 8;
+            const maxWidth = pageW - marginX * 2;
+            if (!(maxWidth > 0)) return;
+            const fontSize = 6.5;
+            const lines = wrapPdfText(safeTitle, font, fontSize, maxWidth, 1);
+            if (!lines.length) return;
+            const y = Math.max(2, pageH - 10);
+            page.drawText(lines[0], { x: marginX, y, size: fontSize, font, color });
+            return;
+        }
+
+        const labelTop = layout && Number.isFinite(layout.labelTop) ? layout.labelTop : pageH;
+        const topSpace = pageH - labelTop;
+        if (topSpace < 22) return;
+        const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+        const marginX = clamp(pageW * 0.04, 18, 28);
+        const maxWidth = pageW - marginX * 2;
+        if (!(maxWidth > 0)) return;
+        const marginTop = clamp(topSpace * 0.2, 16, 26);
+        const fontSize = 10;
+        const lineHeight = 13.5;
+        const availableHeight = topSpace - marginTop - 8;
+        if (availableHeight < fontSize) return;
+        const maxLines = Math.max(1, Math.min(3, Math.floor(availableHeight / lineHeight)));
+        const lines = wrapPdfText(safeTitle, font, fontSize, maxWidth, maxLines);
+        let y = pageH - marginTop - fontSize;
+        for (const line of lines) {
+            if (y < labelTop + 6) break;
+            page.drawText(line, { x: marginX, y, size: fontSize, font, color });
+            y -= lineHeight;
+        }
+    }
+
     /** Schneidet den DPD-Paketschein aus dem JasperReports-A4-Bogen aus. */
-    async function processLabelPdf(pdfBytes, mode) {
+    async function processLabelPdf(pdfBytes, mode, options) {
         const pdfLib = await ensurePdfLib();
         const srcDoc = await pdfLib.PDFDocument.load(pdfBytes);
         const outDoc = await pdfLib.PDFDocument.create();
+        const rawTitle = options && typeof options === 'object' ? String(options.title || '').trim() : '';
+        let titleFont = null;
+        if (rawTitle && pdfLib.StandardFonts && typeof outDoc.embedFont === 'function') {
+            try {
+                titleFont = await outDoc.embedFont(pdfLib.StandardFonts.Helvetica);
+            } catch (error) {
+                titleFont = null;
+            }
+        }
         for (const srcPage of srcDoc.getPages()) {
             const { width: srcW, height: srcH } = srcPage.getSize();
             const boundingBox = {
@@ -318,14 +505,30 @@
             if (mode === 'a6_label') {
                 const a6 = outDoc.addPage([embedded.width, embedded.height]);
                 a6.drawPage(embedded, { x: 0, y: 0 });
+                if (titleFont) {
+                    drawTitleOnLabelPage(a6, pdfLib, titleFont, rawTitle, 'a6_label', {
+                        pageW: embedded.width,
+                        pageH: embedded.height,
+                        labelTop: embedded.height
+                    });
+                }
             } else {
+                const drawX = (srcW - embedded.width) / 2;
+                const drawY = (srcH - embedded.height) / 2;
                 const a4 = outDoc.addPage([srcW, srcH]);
                 a4.drawPage(embedded, {
-                    x: (srcW - embedded.width) / 2,
-                    y: (srcH - embedded.height) / 2,
+                    x: drawX,
+                    y: drawY,
                     width: embedded.width,
                     height: embedded.height
                 });
+                if (titleFont) {
+                    drawTitleOnLabelPage(a4, pdfLib, titleFont, rawTitle, 'a4_centered', {
+                        pageW: srcW,
+                        pageH: srcH,
+                        labelTop: drawY + embedded.height
+                    });
+                }
             }
         }
         return await outDoc.save();
@@ -462,7 +665,12 @@
             const isShipped = shippedSet.has(key);
             const nameMatch = matchParcelToOrders(parcel, orders);
             const match = (reportedEntry || isShipped) ? { confidence: 'none', order: null } : nameMatch;
-            const article = (reportedEntry && reportedEntry.item) || (match.order ? orderTitle(match.order) : '');
+            const article = (reportedEntry && reportedEntry.item)
+                || (match.order ? orderTitle(match.order) : '')
+                || (nameMatch.order ? orderTitle(nameMatch.order) : '');
+            const pdfTitle = (match.order ? formatOrderPdfTitle(match.order) : '')
+                || (nameMatch.order ? formatOrderPdfTitle(nameMatch.order) : '')
+                || article;
             const status = reportedEntry ? 'reported' : (isShipped ? 'shipped' : 'open');
             return {
                 dataid: parcel.dataid,
@@ -473,6 +681,7 @@
                 href: parcel.href,
                 status,
                 article,
+                pdfTitle,
                 orderId: (reportedEntry && reportedEntry.orderId) || (match.order && match.order.orderId)
                     || (nameMatch.order && nameMatch.order.orderId) || '',
                 carrier: detectCarrierFromTracking(parcel.trackingNumber) || (reportedEntry && reportedEntry.carrier) || '',
@@ -574,7 +783,8 @@
         const url = resolvePdfUrl(payload && payload.href, dataid);
         const raw = await fetchPdf(url);
         let bytes = raw;
-        if (mode !== 'original') bytes = await processLabelPdf(raw, mode);
+        const title = String((payload && (payload.title || payload.article)) || '').trim();
+        if (mode !== 'original') bytes = await processLabelPdf(raw, mode, title ? { title } : undefined);
         const suffix = mode === 'a6_label' ? 'A6' : (mode === 'original' ? 'original' : 'zentriert');
         const filename = `Paketschein_${dataid || 'pdf'}_${suffix}.pdf`;
         const saved = N ? JSON.parse(N.savePdf(filename, bytesToBase64(bytes), Boolean(payload && payload.openAfter)) || '{}') : { ok: false, error: 'Speichern nicht verfügbar.' };
@@ -589,7 +799,8 @@
         const processed = [];
         for (const item of items) {
             const raw = await fetchPdf(resolvePdfUrl(item.href, item.dataid));
-            processed.push(await processLabelPdf(raw, mode));
+            const title = String((item && (item.title || item.article)) || '').trim();
+            processed.push(await processLabelPdf(raw, mode, title ? { title } : undefined));
         }
         const merged = await mergeLabelPdfs(pdfLib, processed);
         const filename = `Paketscheine_alle_neu_${mode === 'a6_label' ? 'A6' : 'A4'}.pdf`;
@@ -819,8 +1030,9 @@
         PORTAL, PORTAL_URL, LABELS_PATH,
         normalizeTracking, detectCarrierFromTracking, getTrackingUrl,
         normalizeRecipientName, isFuzzyNameMatch, matchParcelToOrders,
-        countryName, normalizeText, orderTitle, isLoginHtml, parseParcelsFromHtml,
-        resolvePdfUrl, bytesToBase64, buildLoginFormBody, parseLoginError, actions, dispatch
+        countryName, normalizeText, orderTitle, formatOrderPdfTitle, isLoginHtml, parseParcelsFromHtml,
+        resolvePdfUrl, bytesToBase64, sanitizePdfText, wrapPdfText, processLabelPdf,
+        buildLoginFormBody, parseLoginError, actions, dispatch
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = exported;
     if (typeof global !== 'undefined') global.__spAdapterTest = exported;

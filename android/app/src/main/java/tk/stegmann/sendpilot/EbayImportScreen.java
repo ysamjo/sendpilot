@@ -281,9 +281,10 @@ final class EbayImportScreen {
         int text = activity.getColor(R.color.text);
         int muted = activity.getColor(R.color.muted);
 
-        String item = order.optString("item", "");
-        if (item.isEmpty()) item = lineItemsTitle(order);
-        if (item.isEmpty()) item = "Ohne Artikeltitel";
+        String rawTitle = order.optString("item", "");
+        if (rawTitle.isEmpty()) rawTitle = lineItemsTitle(order);
+        final String orderTitle = rawTitle.trim();
+        String item = orderTitle.isEmpty() ? "Ohne Artikeltitel" : orderTitle;
         card.addView(Ui.bold(activity, item, 15, text));
 
         String buyer = order.optString("buyer", "");
@@ -304,7 +305,7 @@ final class EbayImportScreen {
 
         if (labels != null && !labels.isEmpty()) {
             for (final JSONObject parcel : labels) {
-                card.addView(LabelCard.detail(activity, parcel, () -> {
+                card.addView(LabelCard.detail(activity, parcel, orderTitle, () -> {
                     invalidate();
                     refresh();
                 }));
