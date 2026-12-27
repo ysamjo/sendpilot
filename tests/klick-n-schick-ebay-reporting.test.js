@@ -367,6 +367,7 @@ function createHarness(options = {}) {
     const downloads = [];
     const printedBlobs = [];
     const processedModes = [];
+    const processedOptions = [];
     const createCalls = [];
     const shippedCalls = [];
     let createCounter = 0;
@@ -466,11 +467,17 @@ function createHarness(options = {}) {
     };
 
     const scheduledTimers = [];
+    const localStore = new Map();
     const sandbox = {
         document: doc,
         extension,
         isIframe: false,
         currentPath: '/portal/meinklicknschick/meinepaketscheine',
+        localStorage: {
+            getItem: (key) => (localStore.has(key) ? localStore.get(key) : null),
+            setItem: (key, val) => localStore.set(key, String(val)),
+            removeItem: (key) => localStore.delete(key)
+        },
         showToast: (msg, type, duration) => toasts.push({ msg, type, duration }),
         setTimeout: (fn, delay) => {
             const entry = { fn, delay, cleared: false };
@@ -498,8 +505,9 @@ function createHarness(options = {}) {
             }
         }),
         fetchPdfBuffer: async () => new Uint8Array([4]),
-        processLabelPdf: async (_bytes, mode) => {
+        processLabelPdf: async (_bytes, mode, opts) => {
             processedModes.push(mode);
+            processedOptions.push(opts || null);
             return new Uint8Array([5]);
         },
         downloadPdfBlob: (blob, filename) => downloads.push({ blob, filename }),
@@ -537,7 +545,9 @@ function createHarness(options = {}) {
         'this.markEbayReported = markEbayReported;\n' +
         'this.markAllEbayShipped = markAllEbayShipped;\n' +
         'this.toggleEbayShipped = toggleEbayShipped;\n' +
-        'this.downloadNewEbayLabels = downloadNewEbayLabels;\n',
+        'this.downloadNewEbayLabels = downloadNewEbayLabels;\n' +
+        'this.resolveEbayTitleForPdf = resolveEbayTitleForPdf;\n' +
+        'this.formatEbayOrderTitle = formatEbayOrderTitle;\n',
         sandbox
     );
 
@@ -551,6 +561,7 @@ function createHarness(options = {}) {
         downloads,
         printedBlobs,
         processedModes,
+        processedOptions,
         scheduledTimers,
         createCalls,
         shippedCalls,
@@ -1757,6 +1768,79 @@ check('Automatischer eBay-Abgleich überspringt verschickt markierte Sendungen',
     assert.strictEqual(cell.querySelector('.sp-ebay-reported-badge'), null);
     assert.ok(!h.messages.some((m) => m.type === 'SENDPILOT_EBAY_ADD_REPORTED'),
         'Kein automatischer Protokoll-Eintrag für verschickte Sendung');
+});
+
+check('Batch-Druck und -Download übergeben den eBay-Auktionstitel an processLabelPdf', async () => {
+    const h = createHarness({
+        rows: [
+            { tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '101' },
+            { tracking: '1234567890123456', recipient: 'Andreas Stegmann', dataid: '102' },
+            { tracking: '12345678901', recipient: 'Unbekannt Person', dataid: '103' }
+        ],
+        orders: [
+            { orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Star Wars 75288 AT-AT', quantity: 1 },
+            {
+                orderId: 'B',
+                buyer: 'Andreas Stegmann',
+                item: 'LEGO Technic 42115',
+                lineItems: [
+                    { lineItemId: '1', quantity: 2, title: 'LEGO Technic 42115' },
+                    { lineItemId: '2', quantity: 1, title: 'LEGO Speed Champions 76906' }
+                ]
+            }
+        ]
+    });
+
+    h.setup();
+    await wait(40);
+
+    await h.sandbox.printNewEbayLabels();
+    assert.strictEqual(h.processedOptions.length, 3);
+    assert.strictEqual(h.processedOptions[0] && h.processedOptions[0].title, 'LEGO Star Wars 75288 AT-AT');
+    assert.strictEqual(h.processedOptions[1] && h.processedOptions[1].title, '2x LEGO Technic 42115 | LEGO Speed Champions 76906');
+    assert.strictEqual(h.processedOptions[2], null);
+
+    h.processedOptions.length = 0;
+    await h.sandbox.downloadNewEbayLabels();
+    assert.strictEqual(h.processedOptions.length, 3);
+    assert.strictEqual(h.processedOptions[0] && h.processedOptions[0].title, 'LEGO Star Wars 75288 AT-AT');
+});
+
+check('resolveEbayTitleForPdf findet Titel auch über pdfDataId im Melde-Protokoll', async () => {
+    const h = createHarness({
+        rows: [],
+        reported: [
+            {
+                orderId: '10-999',
+                trackingNumber: '01906066268541',
+                pdfDataId: '555123',
+                item: 'LEGO Ideas 21335 Motorisierter Leuchtturm',
+                reportedAt: '2026-12-20T10:00:00.000Z'
+            }
+        ]
+    });
+
+    const title = await h.sandbox.resolveEbayTitleForPdf('555123', null);
+    assert.strictEqual(title, 'LEGO Ideas 21335 Motorisierter Leuchtturm');
+});
+
+check('Titel wird tab-übergreifend über localStorage für showfile.aspx gemerkt', async () => {
+    const h = createHarness({
+        rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '777888' }],
+        orders: [{ orderId: 'A', buyer: 'Celina Knäbler', item: 'LEGO Technic 42143 Ferrari Daytona SP3' }]
+    });
+
+    h.setup();
+    await wait(40);
+
+    // Simuliere neuen Tab (showfile.aspx): nur localStorage und dataid vorhanden, keine Tabelle
+    const rawMap = h.sandbox.localStorage.getItem('kns_powertools_pdf_titles');
+    assert.ok(rawMap, 'localStorage muss den PDF-Titel-Cache enthalten');
+    const parsed = JSON.parse(rawMap);
+    assert.strictEqual(parsed['777888'], 'LEGO Technic 42143 Ferrari Daytona SP3');
+
+    const resolvedWithoutParcel = await h.sandbox.resolveEbayTitleForPdf('777888', null);
+    assert.strictEqual(resolvedWithoutParcel, 'LEGO Technic 42143 Ferrari Daytona SP3');
 });
 
 // ---------------------------------------------------------------------------

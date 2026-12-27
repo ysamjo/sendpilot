@@ -44,7 +44,7 @@ final class CheckoutScreen {
         root.setVisibility(View.GONE);
 
         LinearLayout header = Ui.row(activity);
-        header.setPadding(Ui.dp(activity, 4), Ui.dp(activity, 4), Ui.dp(activity, 16), Ui.dp(4));
+        header.setPadding(Ui.dp(activity, 4), Ui.dp(activity, 4), Ui.dp(activity, 16), Ui.dp(activity, 4));
         TextView back = Ui.text(activity, "‹ Zurück", 15, activity.getColor(R.color.brand_blue));
         back.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         back.setGravity(Gravity.CENTER_VERTICAL);

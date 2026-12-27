@@ -1134,16 +1134,187 @@
     const ensurePdfLib = loadPdfLib;
 
     /**
+     * Bereinigt Text für Standard-PDF-Schriften (WinAnsi-Kodierung):
+     * entfernt nicht darstellbare Zeichen (z. B. Emojis) statt einen
+     * Kodierungsfehler auszulösen.
+     */
+    function sanitizePdfText(text, font) {
+        const normalized = String(text == null ? '' : text)
+            .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+            .replace(/[\u00A0\s]+/g, ' ')
+            .replace(/[\u2010-\u2012\u2212]/g, '-')
+            .trim();
+        if (!normalized || !font || typeof font.encodeText !== 'function') return normalized;
+        try {
+            font.encodeText(normalized);
+            return normalized;
+        } catch (err) {
+            let out = '';
+            for (const ch of Array.from(normalized)) {
+                try {
+                    font.encodeText(ch);
+                    out += ch;
+                } catch (_) {
+                    const ascii = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+                    if (ascii) {
+                        for (const sub of Array.from(ascii)) {
+                            try {
+                                font.encodeText(sub);
+                                out += sub;
+                            } catch (__) {
+                            }
+                        }
+                    }
+                }
+            }
+            return out.replace(/\s+/g, ' ').trim();
+        }
+    }
+
+    /**
+     * Bricht einen Titel auf maxLines Zeilen innerhalb von maxWidth um und
+     * kürzt überlange Texte sauber mit "...".
+     */
+    function wrapPdfText(text, font, fontSize, maxWidth, maxLines) {
+        const clean = String(text || '').trim();
+        if (!clean || maxWidth <= 0 || maxLines <= 0) return [];
+        const measure = (value) => (font && typeof font.widthOfTextAtSize === 'function'
+            ? font.widthOfTextAtSize(value, fontSize)
+            : value.length * fontSize * 0.55);
+
+        const truncateLine = (line) => {
+            if (measure(line) <= maxWidth) return line;
+            const ellipsis = '...';
+            const ellipsisWidth = measure(ellipsis);
+            if (ellipsisWidth > maxWidth) return '';
+            let cut = line;
+            while (cut.length > 0 && measure(cut) + ellipsisWidth > maxWidth) {
+                cut = cut.slice(0, -1).trimEnd();
+            }
+            return cut ? `${cut}${ellipsis}` : ellipsis;
+        };
+
+        const words = clean.split(' ').filter(Boolean);
+        const lines = [];
+        let current = '';
+
+        for (let i = 0; i < words.length; i++) {
+            const word = words[i];
+            const candidate = current ? `${current} ${word}` : word;
+            if (measure(candidate) <= maxWidth) {
+                current = candidate;
+                continue;
+            }
+            if (current) {
+                if (lines.length + 1 >= maxLines) {
+                    const rest = `${current} ${words.slice(i).join(' ')}`;
+                    lines.push(truncateLine(rest));
+                    return lines;
+                }
+                lines.push(current);
+                current = '';
+            }
+            if (measure(word) <= maxWidth) {
+                current = word;
+            } else if (lines.length + 1 >= maxLines) {
+                const rest = words.slice(i).join(' ');
+                lines.push(truncateLine(rest));
+                return lines;
+            } else {
+                // Einzelnes überlanges Wort zeichenweise umbrechen
+                const chars = Array.from(word);
+                let chunk = '';
+                for (let cIdx = 0; cIdx < chars.length; cIdx++) {
+                    const ch = chars[cIdx];
+                    if (chunk && measure(chunk + ch) > maxWidth) {
+                        lines.push(chunk);
+                        if (lines.length + 1 >= maxLines) {
+                            const remaining = chars.slice(cIdx).join('')
+                                + (i + 1 < words.length ? ` ${words.slice(i + 1).join(' ')}` : '');
+                            lines.push(truncateLine(remaining));
+                            return lines;
+                        }
+                        chunk = ch;
+                    } else {
+                        chunk += ch;
+                    }
+                }
+                current = chunk;
+            }
+        }
+        if (current) lines.push(truncateLine(current));
+        return lines.filter(Boolean).slice(0, maxLines);
+    }
+
+    /**
+     * Zeichnet den eBay-Auktionstitel dezent am oberen Seitenrand, außerhalb
+     * des ausgeschnittenen Paketscheins.
+     */
+    function drawTitleOnLabelPage(page, pdfLib, font, rawTitle, mode, layout) {
+        if (!page || !font || !rawTitle || typeof page.drawText !== 'function') return;
+        const safeTitle = sanitizePdfText(rawTitle, font);
+        if (!safeTitle) return;
+
+        const pageW = layout.pageW;
+        const pageH = layout.pageH;
+        if (!(pageW > 40 && pageH > 24)) return;
+
+        const color = typeof pdfLib.rgb === 'function' ? pdfLib.rgb(0.18, 0.18, 0.18) : undefined;
+
+        if (mode === 'a6_label') {
+            const marginX = 8;
+            const fontSize = 6.5;
+            const maxWidth = pageW - marginX * 2;
+            if (!(maxWidth > 0)) return;
+            const lines = wrapPdfText(safeTitle, font, fontSize, maxWidth, 1);
+            if (!lines.length) return;
+            const y = Math.max(2, pageH - 10);
+            page.drawText(lines[0], { x: marginX, y, size: fontSize, font, color });
+            return;
+        }
+
+        // A4 zentriert: oberer Rand oberhalb des zentrierten Etiketts
+        const topSpace = Math.max(0, pageH - layout.labelTop);
+        if (topSpace < 22) return;
+        const marginX = Math.max(18, Math.min(28, pageW * 0.04));
+        const maxWidth = pageW - marginX * 2;
+        if (!(maxWidth > 0)) return;
+        const marginTop = Math.max(16, Math.min(26, topSpace * 0.2));
+        const fontSize = 10;
+        const lineHeight = 13.5;
+        const availableHeight = topSpace - marginTop - 8;
+        if (availableHeight < fontSize) return;
+        const maxLines = Math.max(1, Math.min(3, Math.floor(availableHeight / lineHeight)));
+        const lines = wrapPdfText(safeTitle, font, fontSize, maxWidth, maxLines);
+        lines.forEach((line, idx) => {
+            const y = pageH - marginTop - fontSize - idx * lineHeight;
+            if (y >= layout.labelTop + 6) {
+                page.drawText(line, { x: marginX, y, size: fontSize, font, color });
+            }
+        });
+    }
+
+    /**
      * Schneidet den DPD-Paketschein aus dem Klick-n-Schick JasperReports-A4-Bogen aus.
      * Entfernt die Kundenquittung auf der rechten Seite und zentriert das Etikett
      * auf DIN A4 (fuer normales Druckerpapier - Keynote-Workflow)
      * oder liefert ein reines DIN A6 Etikett (fuer Thermodrucker).
+     * Optional wird der Titel der eBay-Auktion am oberen Rand mitgedruckt.
      */
-    async function processLabelPdf(pdfBytesOrBuffer, mode = 'a4_centered') {
+    async function processLabelPdf(pdfBytesOrBuffer, mode = 'a4_centered', options = {}) {
         const pdfLib = await ensurePdfLib();
         const srcDoc = await pdfLib.PDFDocument.load(pdfBytesOrBuffer);
         const outDoc = await pdfLib.PDFDocument.create();
         const pages = srcDoc.getPages();
+        const rawTitle = options && typeof options === 'object' ? String(options.title || '').trim() : '';
+        let titleFont = null;
+        if (rawTitle && pdfLib.StandardFonts && typeof outDoc.embedFont === 'function') {
+            try {
+                titleFont = await outDoc.embedFont(pdfLib.StandardFonts.Helvetica);
+            } catch (err) {
+                console.warn('[KnS] Konnte Schriftart für PDF-Titel nicht einbetten:', err);
+            }
+        }
 
         for (let i = 0; i < pages.length; i++) {
             const srcPage = pages[i];
@@ -1166,6 +1337,13 @@
             if (mode === 'a6_label') {
                 const a6Page = outDoc.addPage([embeddedPage.width, embeddedPage.height]);
                 a6Page.drawPage(embeddedPage, { x: 0, y: 0 });
+                if (titleFont) {
+                    drawTitleOnLabelPage(a6Page, pdfLib, titleFont, rawTitle, 'a6_label', {
+                        pageW: embeddedPage.width,
+                        pageH: embeddedPage.height,
+                        labelTop: embeddedPage.height
+                    });
+                }
             } else {
                 // A4 zentriert (Standard: ersetzt den manuellen Keynote-Schritt komplett!)
                 const a4Page = outDoc.addPage([srcW, srcH]);
@@ -1177,6 +1355,13 @@
                     width: embeddedPage.width,
                     height: embeddedPage.height
                 });
+                if (titleFont) {
+                    drawTitleOnLabelPage(a4Page, pdfLib, titleFont, rawTitle, 'a4_centered', {
+                        pageW: srcW,
+                        pageH: srcH,
+                        labelTop: centerY + embeddedPage.height
+                    });
+                }
             }
         }
 
@@ -1236,11 +1421,24 @@
         }, 15000);
     }
 
-    async function printLabelDirect(pdfUrl, dataid, mode = 'a4_centered') {
+    async function printLabelDirect(pdfUrl, dataid, mode = 'a4_centered', options = {}) {
         showToast('🖨️ Paketschein wird vorbereitet (Zentriert)...', 'info', 2500);
         try {
-            const rawBytes = await fetchPdfBuffer(pdfUrl);
-            const processedBytes = await processLabelPdf(rawBytes, mode);
+            const explicitTitle = options && typeof options === 'object' ? String(options.title || '').trim() : '';
+            const parcel = options && typeof options === 'object' ? options.parcel : null;
+            const [rawBytes, resolvedTitle] = await Promise.all([
+                fetchPdfBuffer(pdfUrl),
+                explicitTitle
+                    ? Promise.resolve(explicitTitle)
+                    : (typeof resolveEbayTitleForPdf === 'function'
+                        ? resolveEbayTitleForPdf(dataid, parcel).catch(() => '')
+                        : Promise.resolve(''))
+            ]);
+            const processedBytes = await processLabelPdf(
+                rawBytes,
+                mode,
+                resolvedTitle ? { title: resolvedTitle } : undefined
+            );
             const blob = new Blob([processedBytes], { type: 'application/pdf' });
             printPdfBlob(blob);
             showToast('✓ Druckdialog gestartet!', 'success', 2500);
@@ -1250,12 +1448,25 @@
         }
     }
 
-    async function downloadLabelProcessed(pdfUrl, dataid, mode = 'a4_centered') {
+    async function downloadLabelProcessed(pdfUrl, dataid, mode = 'a4_centered', options = {}) {
         const suffix = mode === 'a6_label' ? 'A6' : 'zentriert';
         showToast(`⬇ Paketschein wird vorbereitet (${suffix})...`, 'info', 2500);
         try {
-            const rawBytes = await fetchPdfBuffer(pdfUrl);
-            const processedBytes = await processLabelPdf(rawBytes, mode);
+            const explicitTitle = options && typeof options === 'object' ? String(options.title || '').trim() : '';
+            const parcel = options && typeof options === 'object' ? options.parcel : null;
+            const [rawBytes, resolvedTitle] = await Promise.all([
+                fetchPdfBuffer(pdfUrl),
+                explicitTitle
+                    ? Promise.resolve(explicitTitle)
+                    : (typeof resolveEbayTitleForPdf === 'function'
+                        ? resolveEbayTitleForPdf(dataid, parcel).catch(() => '')
+                        : Promise.resolve(''))
+            ]);
+            const processedBytes = await processLabelPdf(
+                rawBytes,
+                mode,
+                resolvedTitle ? { title: resolvedTitle } : undefined
+            );
             const blob = new Blob([processedBytes], { type: 'application/pdf' });
             downloadPdfBlob(blob, `Paketschein_${dataid}_${suffix}.pdf`);
             showToast('✓ Download gestartet!', 'success', 2000);
@@ -1812,6 +2023,11 @@
             container.dataset.spPdfTools = '';
             container.style.cssText = 'display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 4px; margin-left: 0; vertical-align: middle; white-space: nowrap;';
 
+            const readCurrentParcel = () => {
+                const row = link.closest('tr');
+                return row && typeof readParcelFromRow === 'function' ? readParcelFromRow(row, link) : null;
+            };
+
             // 1. Drucken (Zentriert A4) – nur als Icon, damit die Aktionsspalte schmal bleibt
             const printBtn = document.createElement('button');
             printBtn.type = 'button';
@@ -1822,7 +2038,7 @@
             printBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                printLabelDirect(pdfUrl, dataid, 'a4_centered');
+                printLabelDirect(pdfUrl, dataid, 'a4_centered', { parcel: readCurrentParcel() });
             });
 
             // 2. A4 Zentriert Download
@@ -1834,7 +2050,7 @@
             dlA4Btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                downloadLabelProcessed(pdfUrl, dataid, 'a4_centered');
+                downloadLabelProcessed(pdfUrl, dataid, 'a4_centered', { parcel: readCurrentParcel() });
             });
 
             // 3. A6 Label Download
@@ -1846,7 +2062,7 @@
             dlA6Btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                downloadLabelProcessed(pdfUrl, dataid, 'a6_label');
+                downloadLabelProcessed(pdfUrl, dataid, 'a6_label', { parcel: readCurrentParcel() });
             });
 
             // 4. Original-Download
@@ -1923,6 +2139,181 @@
     // Titel-Abruf nur einmal pro Seitenaufbau automatisch ausführen (runAll läuft
     // bei jeder DOM-Mutation, der Abruf soll nicht bei jedem Umbau neu anfangen).
     let knsTitlesAutoFetched = false;
+    let knsLatestOrders = [];
+    let knsTitlesFetchPromise = null;
+    const knsTitleByDataId = new Map();
+    const KNS_PDF_TITLES_STORAGE_KEY = 'kns_powertools_pdf_titles';
+    const KNS_PDF_TITLES_MAX_ENTRIES = 200;
+
+    /** Formatiert den eBay-Auktionstitel einer Bestellung (inkl. Mehrfach-Positionen). */
+    function formatEbayOrderTitle(order) {
+        if (!order) return '';
+        const lineItems = Array.isArray(order.lineItems)
+            ? order.lineItems.filter((li) => li && String(li.title || '').trim())
+            : [];
+        if (lineItems.length > 1) {
+            return lineItems
+                .map((li) => {
+                    const qty = Number(li.quantity) || 1;
+                    const title = String(li.title).trim();
+                    return qty > 1 ? `${qty}x ${title}` : title;
+                })
+                .join(' | ');
+        }
+        if (lineItems.length === 1) {
+            const li = lineItems[0];
+            const qty = Number(li.quantity) || 1;
+            const title = String(li.title).trim();
+            return qty > 1 ? `${qty}x ${title}` : title;
+        }
+        const item = String(order.item || '').trim();
+        if (!item) return '';
+        const qty = Number(order.quantity) || 1;
+        return qty > 1 ? `${qty}x ${item}` : item;
+    }
+
+    function readStoredPdfTitleMap() {
+        try {
+            if (typeof localStorage === 'undefined' || !localStorage) return {};
+            const raw = localStorage.getItem(KNS_PDF_TITLES_STORAGE_KEY);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (err) {
+            return {};
+        }
+    }
+
+    function rememberPdfTitle(dataid, title) {
+        const key = String(dataid == null ? '' : dataid).trim();
+        const clean = String(title == null ? '' : title).trim();
+        if (!key || !clean) return;
+        knsTitleByDataId.set(key, clean);
+        try {
+            if (typeof localStorage !== 'undefined' && localStorage) {
+                const map = readStoredPdfTitleMap();
+                // Reihenfolge aktualisieren (LRU/FIFO-Begrenzung auf max. 200 Einträge)
+                delete map[key];
+                map[key] = clean;
+                const keys = Object.keys(map);
+                if (keys.length > KNS_PDF_TITLES_MAX_ENTRIES) {
+                    keys.slice(0, keys.length - KNS_PDF_TITLES_MAX_ENTRIES).forEach((oldKey) => {
+                        delete map[oldKey];
+                    });
+                }
+                localStorage.setItem(KNS_PDF_TITLES_STORAGE_KEY, JSON.stringify(map));
+            }
+        } catch (err) {
+        }
+    }
+
+    function readStoredPdfTitle(dataid) {
+        const key = String(dataid == null ? '' : dataid).trim();
+        if (!key) return '';
+        if (knsTitleByDataId.has(key)) return knsTitleByDataId.get(key) || '';
+        const map = readStoredPdfTitleMap();
+        return typeof map[key] === 'string' ? map[key].trim() : '';
+    }
+
+    function findReportedEntryByDataId(dataid) {
+        const key = String(dataid == null ? '' : dataid).trim();
+        if (!key || !knsReportedIndex) return null;
+        for (const entry of knsReportedIndex.values()) {
+            if (entry && String(entry.pdfDataId || '').trim() === key && entry.item) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** Ermittelt den zugehörigen eBay-Auktionstitel synchron aus DOM, Cache oder Protokoll. */
+    function resolveEbayTitleSync(dataid, parcel) {
+        if (parcel && parcel.title) {
+            const direct = String(parcel.title).trim();
+            if (direct) return direct;
+        }
+        const row = parcel && parcel.row;
+        if (row && typeof row.querySelector === 'function') {
+            const cell = row.querySelector('.sp-ebay-article-cell');
+            const fromCell = cell && cell.dataset && cell.dataset.spEbayTitle
+                ? String(cell.dataset.spEbayTitle).trim() : '';
+            if (fromCell) return fromCell;
+        }
+        const id = String((dataid != null ? dataid : (parcel && parcel.dataid)) || '').trim();
+        if (id && knsTitleByDataId.has(id)) {
+            const cached = String(knsTitleByDataId.get(id) || '').trim();
+            if (cached) return cached;
+        }
+        if (parcel && knsLatestOrders.length) {
+            const match = matchParcelToOrders(parcel, knsLatestOrders);
+            if (match.order) {
+                const formatted = formatEbayOrderTitle(match.order);
+                if (formatted) {
+                    if (id) rememberPdfTitle(id, formatted);
+                    return formatted;
+                }
+            }
+        }
+        if (parcel && parcel.trackingNumber) {
+            const reported = knsReportedEntry(parcel.trackingNumber);
+            if (reported && reported.item) {
+                const item = String(reported.item).trim();
+                if (item) {
+                    if (id) rememberPdfTitle(id, item);
+                    return item;
+                }
+            }
+        }
+        if (id) {
+            const byDataId = findReportedEntryByDataId(id);
+            if (byDataId && byDataId.item) {
+                const item = String(byDataId.item).trim();
+                if (item) {
+                    rememberPdfTitle(id, item);
+                    return item;
+                }
+            }
+            const stored = readStoredPdfTitle(id);
+            if (stored) return stored;
+        }
+        return '';
+    }
+
+    /** Wartet kurz auf laufenden Titel-Abruf oder lädt lokal gecachte Bestellungen. */
+    async function ensureEbayTitlesLoadedForBatch() {
+        if (knsTitlesFetchPromise) {
+            await Promise.race([
+                knsTitlesFetchPromise.catch(() => {}),
+                new Promise((resolve) => setTimeout(resolve, 3000))
+            ]);
+        }
+        if (!knsLatestOrders.length) {
+            try {
+                const cached = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+                if (cached && cached.ok && Array.isArray(cached.orders) && cached.orders.length) {
+                    knsLatestOrders = mergeEbayOrders(knsLatestOrders, cached.orders);
+                }
+            } catch (err) {
+            }
+        }
+        if (!knsReportedIndex) {
+            try {
+                const resp = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_REPORTED' });
+                if (resp && resp.ok && Array.isArray(resp.reported)) {
+                    knsReportedIndex = knsMergeReportedIndex(knsReportedIndex, resp.reported);
+                }
+            } catch (err) {
+            }
+        }
+    }
+
+    /** Ermittelt den eBay-Auktionstitel für den PDF-Druck (inkl. Cache-/Protokoll-Fallback). */
+    async function resolveEbayTitleForPdf(dataid, parcel) {
+        const immediate = resolveEbayTitleSync(dataid, parcel);
+        if (immediate) return immediate;
+        await ensureEbayTitlesLoadedForBatch();
+        return resolveEbayTitleSync(dataid, parcel);
+    }
 
     /**
      * Sendungsnummern werden von der Seite, aus dem Protokoll und aus eBay
@@ -2502,10 +2893,21 @@
      * mehr "offen" und verschwinden sonst aus der Zuordnung).
      */
     function renderEbayArticleCell(cell, parcel, orders) {
+        // Titel auch für bereits verschickte Zeilen für den PDF-Druck merken,
+        // ohne das UI-Verhalten der Tabelle zu ändern.
+        const orderMatch = matchParcelToOrders(parcel, orders);
+        const matchedTitle = orderMatch.order ? formatEbayOrderTitle(orderMatch.order) : '';
+        const reportedFallback = knsReportedEntry(parcel.trackingNumber);
+        const reportedTitle = reportedFallback && reportedFallback.item
+            ? String(reportedFallback.item).trim() : '';
+
         // Als verschickt markierte Zeilen bekommen keine eBay-Bestellung mehr
         // vorgeschlagen und keinen ⟳-Abruf – sie sind lokal abgeschlossen.
         if (knsShippedHas(parcel.trackingNumber)) {
             cell.dataset.confidence = 'shipped';
+            const shippedPdfTitle = reportedTitle || matchedTitle;
+            cell.dataset.spEbayTitle = shippedPdfTitle;
+            if (shippedPdfTitle) rememberPdfTitle(parcel.dataid, shippedPdfTitle);
             cell.textContent = '';
             const shippedTitle = document.createElement('span');
             shippedTitle.className = 'sp-ebay-article-title';
@@ -2515,13 +2917,15 @@
             return;
         }
 
-        const match = matchParcelToOrders(parcel, orders);
+        const match = orderMatch;
         const order = match.order;
-        const reportedEntry = order ? null : knsReportedEntry(parcel.trackingNumber);
-        const reportedItem = reportedEntry && reportedEntry.item ? reportedEntry.item : '';
+        const reportedItem = order ? '' : reportedTitle;
         const article = order ? (order.item || '–') : (reportedItem || '–');
+        const pdfTitle = order ? (matchedTitle || '') : reportedItem;
         const source = order ? match.confidence : (reportedItem ? 'reported' : 'none');
         cell.dataset.confidence = source;
+        cell.dataset.spEbayTitle = pdfTitle;
+        if (pdfTitle) rememberPdfTitle(parcel.dataid, pdfTitle);
         cell.textContent = '';
 
         const titleSpan = document.createElement('span');
@@ -2715,85 +3119,93 @@
      * gleicht der Abruf bereits an eBay gemeldete Sendungen ab.
      */
     async function refreshEbayArticleTitles(options) {
+        if (knsTitlesFetchPromise) return knsTitlesFetchPromise;
         const opts = options || {};
         const quiet = Boolean(opts.quiet);
         const titlesButton = document.getElementById('sp-ebay-batch-titles');
         if (titlesButton && titlesButton.disabled) return;
         if (titlesButton) titlesButton.disabled = true;
         if (!quiet) showToast('Titel werden geladen (Portal + eBay-API) …', 'info', 3000);
-        try {
-            let portalOrders = [];
+        const task = (async () => {
             try {
-                const html = await knsPortalFetch('/portal/ebayimport');
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                portalOrders = parsePortalEbayOrders(doc);
-            } catch (error) {
-                portalOrders = [];
-            }
+                let portalOrders = [];
+                try {
+                    const html = await knsPortalFetch('/portal/ebayimport');
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    portalOrders = parsePortalEbayOrders(doc);
+                } catch (error) {
+                    portalOrders = [];
+                }
 
-            let apiOrders = [];
-            let apiError = '';
-            const syncResponse = await knsSendMessage({
-                type: 'SENDPILOT_EBAY_SYNC',
-                options: { unfulfilledOnly: false, days: 90, limit: 100 }
-            });
-            if (!(syncResponse && syncResponse.ok === true)) {
-                apiError = (syncResponse && syncResponse.error) || 'unbekannter Fehler';
-            }
-            // Gecachte Verkäufe immer nachladen: Ohne frischen Sync (z. B. API nicht
-            // verbunden) stehen hier zuletzt synchronisierte bzw. von der eBay-Seite
-            // erfasste Bestellungen – die Titel bleiben dann trotzdem sichtbar.
-            const cached = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-            if (cached && cached.ok && Array.isArray(cached.orders)) apiOrders = cached.orders;
+                let apiOrders = [];
+                let apiError = '';
+                const syncResponse = await knsSendMessage({
+                    type: 'SENDPILOT_EBAY_SYNC',
+                    options: { unfulfilledOnly: false, days: 90, limit: 100 }
+                });
+                if (!(syncResponse && syncResponse.ok === true)) {
+                    apiError = (syncResponse && syncResponse.error) || 'unbekannter Fehler';
+                }
+                // Gecachte Verkäufe immer nachladen: Ohne frischen Sync (z. B. API nicht
+                // verbunden) stehen hier zuletzt synchronisierte bzw. von der eBay-Seite
+                // erfasste Bestellungen – die Titel bleiben dann trotzdem sichtbar.
+                const cached = await knsSendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
+                if (cached && cached.ok && Array.isArray(cached.orders)) apiOrders = cached.orders;
 
-            const orders = mergeEbayOrders(portalOrders, apiOrders);
-            // Spalte immer aufbauen: Auch ohne offene Bestellungen liefert das
-            // Melde-Protokoll Titel für bereits gemeldete Sendungen.
-            addEbayArticleColumn(orders);
-            if (!orders.length) {
+                const orders = mergeEbayOrders(portalOrders, apiOrders);
+                if (orders.length) knsLatestOrders = mergeEbayOrders(knsLatestOrders, orders);
+                // Spalte immer aufbauen: Auch ohne offene Bestellungen liefert das
+                // Melde-Protokoll Titel für bereits gemeldete Sendungen.
+                addEbayArticleColumn(orders);
+                if (!orders.length) {
+                    if (!quiet) {
+                        showToast(
+                            'Keine Titel geladen: keine Verkäufe gefunden – weder auf „Ebay Import“ im Portal'
+                            + ' noch über die eBay-API' + (apiError ? ` (${apiError})` : '')
+                            + '. Bitte die Ebay-Import-Seite einmal im Portal öffnen oder die eBay-API in den Einstellungen verbinden.',
+                            'warn',
+                            7000
+                        );
+                    }
+                    return;
+                }
+
+                const reconciled = await reconcileEbayReportedFromOrders(orders).catch(() => 0);
+
+                const parcels = collectEbayParcels();
+                let matched = 0;
+                parcels.forEach((parcel) => {
+                    const cell = parcel.row.querySelector('.sp-ebay-article-cell');
+                    if (cell && cell.dataset.confidence && cell.dataset.confidence !== 'none') {
+                        matched += 1;
+                    }
+                });
                 if (!quiet) {
                     showToast(
-                        'Keine Titel geladen: keine Verkäufe gefunden – weder auf „Ebay Import“ im Portal'
-                        + ' noch über die eBay-API' + (apiError ? ` (${apiError})` : '')
-                        + '. Bitte die Ebay-Import-Seite einmal im Portal öffnen oder die eBay-API in den Einstellungen verbinden.',
-                        'warn',
-                        7000
+                        `${orders.length} Titel geladen (Portal: ${portalOrders.length} · eBay-API: ${apiOrders.length})`
+                        + ` · ${matched} von ${parcels.length} Paketscheinen zugeordnet (Abgleich über Empfängername)`
+                        + (reconciled ? ` · ${reconciled} als bereits gemeldet erkannt` : ''),
+                        matched > 0 ? 'success' : 'warn',
+                        5000
                     );
                 }
-                return;
+            } catch (error) {
+                const message = error && error.message ? error.message : String(error);
+                showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 6000);
+            } finally {
+                if (titlesButton) titlesButton.disabled = false;
+                if (knsTitlesFetchPromise === task) knsTitlesFetchPromise = null;
             }
-
-            const reconciled = await reconcileEbayReportedFromOrders(orders).catch(() => 0);
-
-            const parcels = collectEbayParcels();
-            let matched = 0;
-            parcels.forEach((parcel) => {
-                const cell = parcel.row.querySelector('.sp-ebay-article-cell');
-                if (cell && cell.dataset.confidence && cell.dataset.confidence !== 'none') {
-                    matched += 1;
-                }
-            });
-            if (!quiet) {
-                showToast(
-                    `${orders.length} Titel geladen (Portal: ${portalOrders.length} · eBay-API: ${apiOrders.length})`
-                    + ` · ${matched} von ${parcels.length} Paketscheinen zugeordnet (Abgleich über Empfängername)`
-                    + (reconciled ? ` · ${reconciled} als bereits gemeldet erkannt` : ''),
-                    matched > 0 ? 'success' : 'warn',
-                    5000
-                );
-            }
-        } catch (error) {
-            const message = error && error.message ? error.message : String(error);
-            showToast(`Titel konnten nicht geladen werden: ${message}`, 'warn', 6000);
-        } finally {
-            if (titlesButton) titlesButton.disabled = false;
-        }
+        })();
+        knsTitlesFetchPromise = task;
+        return task;
     }
 
     function addEbayArticleColumn(orders) {
         // Spalte auch ohne gecachte Bestellungen aufbauen, solange das
         // Melde-Protokoll Titel liefert (gemeldete Bestellungen sind nicht mehr offen).
         const hasOrders = Array.isArray(orders) && orders.length > 0;
+        if (hasOrders) knsLatestOrders = mergeEbayOrders(knsLatestOrders, orders);
         const hasReportedTitles = !hasOrders && collectEbayParcels().some((parcel) => {
             const entry = knsReportedEntry(parcel.trackingNumber);
             return Boolean(entry && entry.item);
@@ -3887,6 +4299,7 @@
      * behält aber die Reihenfolge der Tabelle bei.
      */
     async function processEbayLabelBatch(parcels, mode, onProgress) {
+        await ensureEbayTitlesLoadedForBatch();
         const results = new Array(parcels.length);
         let next = 0;
         let done = 0;
@@ -3897,8 +4310,14 @@
                 next += 1;
                 if (index >= parcels.length) return;
                 try {
-                    const raw = await fetchPdfBuffer(parcelPdfUrl(parcels[index]));
-                    results[index] = await processLabelPdf(raw, mode);
+                    const parcel = parcels[index];
+                    const title = resolveEbayTitleSync(parcel.dataid, parcel);
+                    const raw = await fetchPdfBuffer(parcelPdfUrl(parcel));
+                    results[index] = await processLabelPdf(
+                        raw,
+                        mode,
+                        title ? { title } : undefined
+                    );
                 } catch (err) {
                     failed = true;
                     throw err;

@@ -19,20 +19,25 @@ final class LabelCard {
 
     /** Paketschein-Block innerhalb einer Verkaufszeile. */
     static LinearLayout detail(MainActivity activity, JSONObject parcel, Runnable onChanged) {
+        return detail(activity, parcel, "", onChanged);
+    }
+
+    /** Paketschein-Block innerhalb einer Verkaufszeile mit optionalem Ersatz-Titel für das PDF. */
+    static LinearLayout detail(MainActivity activity, JSONObject parcel, String fallbackTitle, Runnable onChanged) {
         LinearLayout box = Ui.column(activity);
-        addContent(activity, box, parcel, onChanged, false);
+        addContent(activity, box, parcel, fallbackTitle, onChanged, false);
         return box;
     }
 
     /** Eigene Karte für einen Paketschein ohne eBay-Verkauf. */
     static LinearLayout card(MainActivity activity, JSONObject parcel, Runnable onChanged) {
         LinearLayout card = Ui.card(activity);
-        addContent(activity, card, parcel, onChanged, true);
+        addContent(activity, card, parcel, "", onChanged, true);
         return card;
     }
 
     private static void addContent(MainActivity activity, LinearLayout container, JSONObject parcel,
-                                   Runnable onChanged, boolean fullCard) {
+                                   String fallbackTitle, Runnable onChanged, boolean fullCard) {
         int text = activity.getColor(R.color.text);
         int muted = activity.getColor(R.color.muted);
         String status = parcel.optString("status", "open");
@@ -75,10 +80,10 @@ final class LabelCard {
         container.addView(trackingView);
 
         Ui.FlowLayout row = Ui.flow(activity);
-        row.addView(actionChip(activity, "A4", () -> downloadPdf(activity, parcel, "a4_centered", false)));
-        row.addView(actionChip(activity, "A6", () -> downloadPdf(activity, parcel, "a6_label", false)));
-        row.addView(actionChip(activity, "Original", () -> downloadPdf(activity, parcel, "original", false)));
-        row.addView(actionChip(activity, "Öffnen", () -> downloadPdf(activity, parcel, "a4_centered", true)));
+        row.addView(actionChip(activity, "A4", () -> downloadPdf(activity, parcel, "a4_centered", false, fallbackTitle)));
+        row.addView(actionChip(activity, "A6", () -> downloadPdf(activity, parcel, "a6_label", false, fallbackTitle)));
+        row.addView(actionChip(activity, "Original", () -> downloadPdf(activity, parcel, "original", false, fallbackTitle)));
+        row.addView(actionChip(activity, "Öffnen", () -> downloadPdf(activity, parcel, "a4_centered", true, fallbackTitle)));
         if ("open".equals(status)) {
             row.addView(actionChip(activity, "Melden", () -> startReport(activity, parcel, onChanged)));
             row.addView(actionChip(activity, "Als verschickt", () -> setShipped(activity, parcel, true, onChanged)));
@@ -135,6 +140,9 @@ final class LabelCard {
                 JSONObject item = new JSONObject();
                 item.put("dataid", parcel.optString("dataid", ""));
                 item.put("href", parcel.optString("href", ""));
+                String title = parcel.optString("pdfTitle", "").trim();
+                if (title.isEmpty()) title = parcel.optString("article", "").trim();
+                if (!title.isEmpty()) item.put("title", title);
                 items.put(item);
             } catch (Exception ignored) {
             }
@@ -185,13 +193,18 @@ final class LabelCard {
         });
     }
 
-    private static void downloadPdf(MainActivity activity, JSONObject parcel, String mode, boolean openAfter) {
+    private static void downloadPdf(MainActivity activity, JSONObject parcel, String mode, boolean openAfter,
+                                    String fallbackTitle) {
         JSONObject payload = new JSONObject();
         try {
             payload.put("dataid", parcel.optString("dataid", ""));
             payload.put("href", parcel.optString("href", ""));
             payload.put("mode", mode);
             payload.put("openAfter", openAfter);
+            String title = parcel.optString("pdfTitle", "").trim();
+            if (title.isEmpty()) title = parcel.optString("article", "").trim();
+            if (title.isEmpty() && fallbackTitle != null) title = fallbackTitle.trim();
+            if (!title.isEmpty()) payload.put("title", title);
         } catch (Exception ignored) {
         }
         activity.engineCall("labels.pdf", payload, result -> {
