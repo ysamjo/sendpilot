@@ -434,14 +434,89 @@
         return lines.slice(0, maxLines);
     }
 
-    /** Zeichnet den eBay-Auktionstitel dezent in den oberen Rand der Label-Seite. */
+    /**
+     * Extrahiert bei LEGO-Artikeln die Setnummer aus dem Auktionstitel
+     * (bevorzugt 5-stellige, dann 6-stellige / 500xxxx-Promos, dann 4-stellige
+     * Nicht-Jahreszahlen). Ignoriert Teile-/Gewichts-/Preisangaben.
+     */
+    function extractLegoSetNumber(title) {
+        const text = String(title == null ? '' : title)
+            .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+            .trim();
+        if (!text || !/\blego\b/i.test(text)) return '';
+
+        const unitFollow = /^(?:\+?\s*|-)(?:teile|steine|st(?:ü|ue)ck|stk\.?|tlg\.?|teilig|pcs\.?|pieces|parts|eur|euro|€|cm|mm|kg|gramm|gr\.?|jahre?)(?=$|[^A-Za-z0-9])/i;
+        const setPrefix = /(?:set[\s-]*(?:nr\.?|no\.?)?|nr\.?|no\.?|#)[\s:]*$/i;
+        const numberOnlyPrefix = /(?:nr\.?|no\.?|#)[\s:]*$/i;
+        const regex = /(?:^|[^A-Za-z0-9])(\d{4,7})(?=$|[^A-Za-z0-9])/g;
+
+        const candidates = [];
+        let match;
+        while ((match = regex.exec(text)) !== null) {
+            const num = match[1];
+            const numStart = match.index + match[0].length - num.length;
+            const after = text.slice(numStart + num.length);
+            if (unitFollow.test(after)) continue;
+
+            const before = text.slice(0, numStart);
+            const hasSetPrefix = setPrefix.test(before);
+            const hasNumberPrefix = numberOnlyPrefix.test(before);
+            const numeric = Number(num);
+
+            if (num.length === 5) {
+                candidates.push({ num, priority: hasSetPrefix ? 0 : 1 });
+            } else if (num.length === 6) {
+                candidates.push({ num, priority: hasSetPrefix ? 2 : 3 });
+            } else if (num.length === 7) {
+                if (num.startsWith('500') || hasNumberPrefix) {
+                    candidates.push({ num, priority: 4 });
+                }
+            } else if (num.length === 4) {
+                const looksLikeYear = numeric >= 1970 && numeric <= 2039;
+                if (!looksLikeYear) {
+                    candidates.push({ num, priority: hasSetPrefix ? 5 : 6 });
+                } else if (hasNumberPrefix) {
+                    candidates.push({ num, priority: 7 });
+                }
+            }
+        }
+
+        if (!candidates.length) return '';
+        candidates.sort((a, b) => a.priority - b.priority);
+        return candidates[0].num;
+    }
+
+    /**
+     * Kürzt bei LEGO-Auktionen den PDF-Randtitel auf die Setnummer
+     * (Stückzahl-Präfix wie "2x " und Mehrfach-Positionen mit " | " bleiben erhalten).
+     * Nicht-LEGO-Titel und LEGO-Titel ohne Setnummer bleiben unverändert.
+     */
+    function formatPdfMarginTitle(rawTitle) {
+        const clean = String(rawTitle == null ? '' : rawTitle).trim();
+        if (!clean) return '';
+        return clean
+            .split(/\s*\|\s*/)
+            .map((segment) => {
+                const part = segment.trim();
+                if (!part) return '';
+                const qtyMatch = part.match(/^(\d+)\s*[x×]\s+(.+)$/i);
+                const prefix = qtyMatch ? `${qtyMatch[1]}x ` : '';
+                const body = qtyMatch ? qtyMatch[2].trim() : part;
+                const setNumber = extractLegoSetNumber(body);
+                return setNumber ? `${prefix}${setNumber}` : part;
+            })
+            .filter(Boolean)
+            .join(' | ');
+    }
+
+    /** Zeichnet den eBay-Auktionstitel (bei LEGO nur die Setnummer) dezent in den oberen Rand der Label-Seite. */
     function drawTitleOnLabelPage(page, pdfLib, font, rawTitle, mode, layout) {
         if (!page || !pdfLib || !font || typeof page.drawText !== 'function') return;
         const pageW = layout && Number.isFinite(layout.pageW) ? layout.pageW : 0;
         const pageH = layout && Number.isFinite(layout.pageH) ? layout.pageH : 0;
         if (!(pageW > 40 && pageH > 24)) return;
 
-        const safeTitle = sanitizePdfText(rawTitle, font);
+        const safeTitle = sanitizePdfText(formatPdfMarginTitle(rawTitle), font);
         if (!safeTitle) return;
 
         const color = typeof pdfLib.rgb === 'function' ? pdfLib.rgb(0.18, 0.18, 0.18) : undefined;
@@ -1031,7 +1106,8 @@
         normalizeTracking, detectCarrierFromTracking, getTrackingUrl,
         normalizeRecipientName, isFuzzyNameMatch, matchParcelToOrders,
         countryName, normalizeText, orderTitle, formatOrderPdfTitle, isLoginHtml, parseParcelsFromHtml,
-        resolvePdfUrl, bytesToBase64, sanitizePdfText, wrapPdfText, processLabelPdf,
+        resolvePdfUrl, bytesToBase64, sanitizePdfText, wrapPdfText,
+        extractLegoSetNumber, formatPdfMarginTitle, processLabelPdf,
         buildLoginFormBody, parseLoginError, actions, dispatch
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = exported;
