@@ -1228,14 +1228,14 @@ check('Kombi-Knopf druckt und öffnet nichts, wenn alle Sendungen gemeldet sind'
     assert.strictEqual(h.doc.getElementById('sp-ebay-batch-modal'), null);
 });
 
-check('Overflow-Schutz: Modal-Body schrumpft, Leiste und Footer umbrechen', () => {
+check('Overflow-Schutz: Modal-Body schrumpft, Footer umbricht', () => {
     const h = createHarness({
         rows: [{ tracking: '01906066268541', recipient: 'Celina Knäbler', dataid: '1' }]
     });
     h.setup();
 
     const css = h.doc.getElementById('sp-ebay-reporting-style').textContent;
-    assert.ok(css.includes('flex-wrap: wrap'), 'Sammel-Leiste und Footer müssen umbrechen können');
+    assert.ok(css.includes('flex-wrap: wrap'), 'Footer muss umbrechen können');
     assert.ok(css.includes('flex: 1 1 auto'), 'Modal-Body muss den verfügbaren Platz einnehmen');
     assert.ok(css.includes('min-height: 0'), 'Modal-Body muss unter seine Inhaltshöhe schrumpfen können');
     assert.ok(css.includes('overflow-x: hidden'), 'Breite Inhalte dürfen den Footer nicht verdrängen');
@@ -1429,15 +1429,20 @@ check('Bereits an eBay gemeldete Sendung wird automatisch erkannt, fremde Nummer
         'Kein falscher Protokoll-Eintrag');
 });
 
-check('Reporting-Leiste läuft einzeilig und bricht nur bei Platzmangel um', () => {
+check('Reporting-Leiste bleibt strikt einzeilig ohne Umbruch', () => {
     const anchor = knsSource.indexOf('#sp-ebay-batch-bar {');
-    assert.ok(anchor > 0, 'Regel für die Reporting-Leiste muss existieren');
-    const block = knsSource.slice(anchor, anchor + 900);
+    const end = knsSource.indexOf('.sp-ebay-row-btn', anchor);
+    assert.ok(anchor > 0 && end > anchor, 'Regel für die Reporting-Leiste muss existieren');
+    const block = knsSource.slice(anchor, end);
     assert.ok(block.includes('display: flex'), 'Leiste nutzt Flex statt fester Knopfreihen');
-    assert.ok(block.includes('flex-wrap: wrap'), 'Leiste bricht bei Platzmangel um');
+    assert.ok(block.includes('flex-wrap: nowrap'), 'Leiste bleibt strikt einzeilig ohne Umbruch');
+    assert.ok(!block.includes('flex-wrap: wrap'), 'Leiste darf nicht mehr umbrechen');
+    assert.ok(block.includes('box-sizing: border-box'), 'Leiste rechnet Padding sauber in die Breite ein');
+    assert.ok(block.includes('overflow: hidden'), 'Leiste läuft nicht horizontal über');
+    assert.ok(block.includes('flex: 0 1 auto'), 'Einträge schrumpfen statt überzulaufen');
     assert.ok(block.includes('align-items: center'), 'Label und Knöpfe stehen auf einer Linie');
     assert.ok(!block.includes('grid-template-columns'), 'Keine festen Knopfreihen mehr');
-    assert.ok(knsSource.includes('margin-right: auto'), 'Info-Label steht links in derselben Zeile');
+    assert.ok(block.includes('margin-right: auto'), 'Info-Label steht links in derselben Zeile');
     assert.ok(block.includes('white-space: nowrap'), 'Knopftexte laufen einzeilig ohne Umbruch im Knopf');
 });
 

@@ -3326,16 +3326,19 @@
         const style = document.createElement('style');
         style.id = 'sp-ebay-reporting-style';
         style.textContent = `
-            /* Eine Zeile: Info-Label und Knöpfe laufen inline nebeneinander.
-               Bei Platzmangel bricht die Leiste natürlich um, statt feste
-               Knopfreihen zu bilden. */
+            /* Strikt einzeilig: Info-Label und Knöpfe bleiben in einer Reihe.
+               Bei schmalem Viewport schrumpfen und kürzen sich Einträge sauber
+               per Ellipsis, statt in eine zweite Zeile umzubrechen. */
             #sp-ebay-batch-bar {
                 display: flex;
-                flex-wrap: wrap;
+                flex-wrap: nowrap;
                 align-items: center;
-                gap: 6px;
+                gap: 5px;
+                box-sizing: border-box;
+                max-width: 100%;
                 margin: 6px 0 8px 0;
-                padding: 6px 10px;
+                padding: 5px 8px;
+                overflow: hidden;
                 background: #f8fafc;
                 border: 1px solid #e2e8f0;
                 border-radius: 6px;
@@ -3343,14 +3346,17 @@
                 font-size: 12px;
             }
             #sp-ebay-batch-bar .sp-ebay-batch-info {
-                flex: 0 0 auto;
+                flex: 0 1 auto;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
                 margin-right: auto;
                 font-weight: 700;
                 white-space: nowrap;
                 color: #334155;
             }
             #sp-ebay-batch-bar button {
-                flex: 0 0 auto;
+                flex: 0 1 auto;
                 min-width: 0;
                 white-space: nowrap;
                 overflow: hidden;
@@ -3367,8 +3373,8 @@
                 color: #334155;
                 border: 1px solid #cbd5e1;
                 border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 12px;
+                padding: 4px 8px;
+                font-size: 11px;
                 font-weight: 600;
                 cursor: pointer;
             }
