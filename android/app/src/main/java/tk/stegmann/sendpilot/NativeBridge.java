@@ -5,9 +5,10 @@ import android.content.SharedPreferences;
 import android.webkit.JavascriptInterface;
 
 /**
- * JS-Brücke (window.SendPilotNative). Ersetzt die Extension-Dienste:
+ * JS-Brücke (window.SendPilotNative). Ersetzt die Extension-Dienste für
+ * die eingebettete Klick-n-Schick-WebView:
  * chrome.storage → SharedPreferences, Downloads/Druck → MediaStore,
- * Außenlinks → Browser, Adapter-Ergebnisse → MainActivity.
+ * Außenlinks → Browser.
  *
  * Alle Methoden laufen auf dem JavaBridge-Thread der WebView, nicht auf dem UI-Thread.
  */
@@ -55,11 +56,5 @@ public final class NativeBridge {
     @JavascriptInterface
     public void toast(String message) {
         activity.runOnUiThread(() -> activity.toast(message));
-    }
-
-    /** Antwort einer Adapter-Aktion (Engine oder Kassen-Fenster) an Java. */
-    @JavascriptInterface
-    public void engineResult(String id, String json) {
-        activity.runOnUiThread(() -> activity.handleEngineResult(id, json));
     }
 }

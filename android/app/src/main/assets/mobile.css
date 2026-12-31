@@ -475,26 +475,31 @@ div.popmoneybox {
 
 /* --- SendPilot-Leisten und der Melde-Dialog: auf dem Handy umbrechen. --- */
 
-.sp-ebay-batch-bar {
+#sp-ebay-batch-bar {
     display: flex !important;
     flex-wrap: wrap !important;
     gap: 8px !important;
     padding: 10px !important;
 }
 
-.sp-ebay-batch-bar .sp-ebay-batch-open,
-.sp-ebay-batch-bar .sp-ebay-batch-ship,
-.sp-ebay-batch-bar .sp-ebay-batch-titles,
-.sp-ebay-batch-bar .sp-ebay-batch-print-report,
-.sp-ebay-batch-bar .sp-ebay-batch-download {
-    flex: 1 1 calc(50% - 8px);
-    min-height: 44px;
+/* Reine eBay-API-Buttons ohne Token auf Android ausblenden. */
+#sp-ebay-batch-bar #sp-ebay-batch-open,
+#sp-ebay-batch-bar #sp-ebay-batch-print-report,
+.sp-ebay-row-btn {
+    display: none !important;
+}
+
+#sp-ebay-batch-bar #sp-ebay-batch-ship,
+#sp-ebay-batch-bar #sp-ebay-batch-titles,
+#sp-ebay-batch-bar #sp-ebay-batch-download {
+    flex: 1 1 calc(50% - 8px) !important;
+    min-height: 44px !important;
     font-size: 13px !important;
     padding: 8px 10px !important;
 }
 
-.sp-ebay-batch-bar .sp-ebay-batch-info {
-    flex: 1 1 100%;
+#sp-ebay-batch-bar .sp-ebay-batch-info {
+    flex: 1 1 100% !important;
 }
 
 #sp-ebay-batch-modal {
@@ -535,7 +540,7 @@ div.btnSocial {
 }
 
 /* Das Kraftwerk-Panel (Control Panel) bleibt auf dem Handy aus. */
-#kns-powertools-toggle,
+#kns-powertools-panel,
 #kns-powertools-modal {
     display: none !important;
 }

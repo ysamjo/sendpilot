@@ -225,6 +225,18 @@
             return { ok: true, reported };
         }
 
+        if (type === 'SENDPILOT_EBAY_SYNC') {
+            return { ok: true, count: 0, orders: [] };
+        }
+
+        if (type === 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS') {
+            return { ok: true, fulfillments: [] };
+        }
+
+        if (type === 'SENDPILOT_EBAY_GET_OPEN_ORDERS' || type === 'SENDPILOT_EBAY_CREATE_FULFILLMENT') {
+            return { ok: false, error: 'Ohne eBay-API-Token nicht verfügbar. Bitte den eBay-Import von Klick-n-Schick nutzen.' };
+        }
+
         if (type === 'SENDPILOT_EBAY_GET_CACHED_ORDERS') {
             const store = await getLocal([EBAY_ORDERS_CACHE_KEY, EBAY_ORDERS_ALL_CACHE_KEY, EBAY_KEY]);
             const apiOrders = Array.isArray(store[EBAY_ORDERS_CACHE_KEY]) ? store[EBAY_ORDERS_CACHE_KEY] : [];
