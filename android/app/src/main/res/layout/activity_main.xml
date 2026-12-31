@@ -57,15 +57,6 @@
                 android:contentDescription="@string/action_refresh"
                 android:src="@drawable/ic_refresh"
                 android:tint="@color/text" />
-
-            <ImageButton
-                android:id="@+id/btn_settings"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/action_settings"
-                android:src="@drawable/ic_settings"
-                android:tint="@color/text" />
         </LinearLayout>
 
         <View
@@ -178,7 +169,7 @@
         android:layout_height="1dp"
         android:alpha="0" />
 
-    <!-- Sichtbares Portal-Fenster: nur für Zahlung, Login-Fallback und eBay-Anmeldung. -->
+    <!-- Sichtbares Portal-Fenster: für Zahlung, Login-Fallback und Klick-n-Schick eBay-Import. -->
     <LinearLayout
         android:id="@+id/sheet_overlay"
         android:layout_width="match_parent"

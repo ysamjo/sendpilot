@@ -20,9 +20,10 @@ import java.util.Map;
 
 /**
  * Screen 1: Verkäufe.
- * Eine Liste für eBay-Verkäufe und Paketscheine: offene Verkäufe mit
- * „Paketschein kaufen“, Verkäufe mit Paketschein inklusive Sendungsnummer,
- * PDF, Melden und Verschickt-Status sowie weitere Paketscheine ohne Verkauf.
+ * Eine Liste für eBay-Verkäufe aus dem Klick-n-Schick eBay-Import und
+ * Paketscheine: offene Verkäufe mit „Paketschein kaufen“, Verkäufe mit
+ * Paketschein inklusive Sendungsnummer, PDF und Verschickt-Status sowie
+ * weitere Paketscheine ohne Verkauf.
  */
 final class EbayImportScreen {
     private final MainActivity activity;
@@ -63,7 +64,7 @@ final class EbayImportScreen {
     void refresh() {
         if (loading) return;
         loading = true;
-        showLoading();
+        showLoading("Verkäufe und Paketscheine werden geladen …");
         activity.engineCall("sales.list", new JSONObject(), result -> {
             loading = false;
             loaded = true;
@@ -72,7 +73,26 @@ final class EbayImportScreen {
         });
     }
 
-    private void showLoading() {
+    private void triggerPortalImport() {
+        if (loading) return;
+        loading = true;
+        showLoading("eBay-Import bei Klick-n-Schick läuft …");
+        activity.engineCall("sales.import", new JSONObject(), result -> {
+            loading = false;
+            loaded = true;
+            lastLoadedAt = System.currentTimeMillis();
+            render(result);
+            if (result.optBoolean("ok", false)) {
+                if (result.optBoolean("imported", false)) {
+                    activity.toast("eBay-Import von Klick-n-Schick aktualisiert.");
+                } else if (!result.optBoolean("needsLogin", false)) {
+                    activity.toast("Kein Import-Button gefunden – aktuelle Liste geladen.");
+                }
+            }
+        });
+    }
+
+    private void showLoading(String message) {
         content.removeAllViews();
         ProgressBar progress = new ProgressBar(activity);
         FrameLayout wrapper = new FrameLayout(activity);
@@ -80,7 +100,7 @@ final class EbayImportScreen {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
         content.addView(wrapper, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView label = Ui.text(activity, "Verkäufe und Paketscheine werden geladen …", 13.5f,
+        TextView label = Ui.text(activity, message, 13.5f,
             activity.getColor(R.color.muted));
         label.setGravity(Gravity.CENTER_HORIZONTAL);
         label.setPadding(0, Ui.dp(activity, 10), 0, 0);
@@ -146,21 +166,11 @@ final class EbayImportScreen {
             if (orderId.isEmpty() || !cachedOrders.containsKey(orderId)) extraParcels.add(parcel);
         }
 
-        String ebayError = result.optString("ebayError", "");
-        if (!ebayError.isEmpty()) {
-            boolean needsSetup = result.optBoolean("notConfigured", false)
-                || result.optBoolean("needsReauth", false)
-                || ebayError.contains("nicht eingerichtet")
-                || ebayError.contains("Autorisierung")
-                || ebayError.contains("Schreibrechte");
-            content.addView(buildEbayErrorCard(ebayError, needsSetup), Ui.wideMargin(0, activity, 10));
-        }
-
         if (result.optBoolean("needsLogin", false)) {
             LinearLayout card = Ui.card(activity);
             card.addView(Ui.bold(activity, "Klick-n-Schick-Login", 14.5f, text));
             TextView message = Ui.text(activity,
-                "Melde dich an, um Paketscheine zu deinen Verkäufen zu sehen.",
+                "Melde dich bei Klick-n-Schick an, um den eBay-Import und deine Paketscheine zu laden.",
                 13.5f, muted);
             message.setPadding(0, Ui.dp(activity, 4), 0, Ui.dp(activity, 10));
             card.addView(message);
@@ -172,24 +182,39 @@ final class EbayImportScreen {
             card.addView(login, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             content.addView(card, Ui.wideMargin(0, activity, 10));
+            return;
         }
 
-        if (visibleOrders.isEmpty() && extraParcels.isEmpty() && ebayError.isEmpty()) {
+        if (visibleOrders.isEmpty() && extraParcels.isEmpty()) {
             LinearLayout card = Ui.card(activity);
             card.addView(Ui.bold(activity, "Keine Verkäufe", 15, text));
             TextView message = Ui.text(activity,
-                "In den letzten 90 Tagen wurde kein Verkauf gefunden. "
-                    + "Sobald ein Verkauf bei eBay erscheint, steht er hier.",
+                "Im Klick-n-Schick eBay-Import sind aktuell keine Verkäufe vorhanden.",
                 13.5f, muted);
             message.setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 12));
             card.addView(message);
-            TextView retry = Ui.button(activity, "Aktualisieren", false);
-            retry.setOnClickListener(v -> refresh());
-            card.addView(retry, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            Ui.FlowLayout buttons = Ui.flow(activity);
+            TextView importBtn = Ui.button(activity, "eBay-Import starten", true);
+            importBtn.setOnClickListener(v -> triggerPortalImport());
+            buttons.addView(importBtn);
+            TextView portalBtn = Ui.button(activity, "Im Portal öffnen", false);
+            portalBtn.setOnClickListener(v -> activity.openPortalEbayImport(null));
+            buttons.addView(portalBtn);
+            card.addView(buttons);
             content.addView(card);
             return;
         }
+
+        Ui.FlowLayout actions = Ui.flow(activity);
+        if (result.optBoolean("canImport", false)) {
+            TextView importChip = Ui.chip(activity, "eBay-Import starten");
+            importChip.setOnClickListener(v -> triggerPortalImport());
+            actions.addView(importChip);
+        }
+        TextView portalChip = Ui.chip(activity, "Im Portal öffnen");
+        portalChip.setOnClickListener(v -> activity.openPortalEbayImport(null));
+        actions.addView(portalChip);
+        content.addView(actions, Ui.wideMargin(0, activity, 6));
 
         if (!visibleOrders.isEmpty()) {
             TextView summary = Ui.text(activity,
@@ -236,31 +261,6 @@ final class EbayImportScreen {
         }
 
         content.addView(Ui.spacer(activity, 16));
-    }
-
-    private LinearLayout buildEbayErrorCard(String error, boolean needsSetup) {
-        LinearLayout card = Ui.card(activity);
-        card.addView(Ui.bold(activity, "eBay-API", 15, activity.getColor(R.color.text)));
-        TextView message = Ui.text(activity, error, 13.5f, activity.getColor(R.color.muted));
-        message.setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 12));
-        card.addView(message);
-
-        if (needsSetup) {
-            Ui.FlowLayout buttons = Ui.flow(activity);
-            TextView connect = Ui.button(activity, "Mit eBay verbinden", true);
-            connect.setOnClickListener(v -> activity.connectEbay());
-            buttons.addView(connect);
-            TextView setup = Ui.button(activity, "Zugang einrichten", false);
-            setup.setOnClickListener(v -> activity.showEbaySettingsDialog());
-            buttons.addView(setup);
-            card.addView(buttons);
-        } else {
-            TextView retry = Ui.button(activity, "Erneut versuchen", true);
-            retry.setOnClickListener(v -> refresh());
-            card.addView(retry, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-        return card;
     }
 
     private LinearLayout buildErrorCard(String error) {

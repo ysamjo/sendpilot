@@ -57,11 +57,16 @@ final class Ui {
     }
 
     static String countryName(String code) {
-        String key = code == null ? "" : code.trim().toUpperCase(java.util.Locale.ROOT);
-        if (key.isEmpty() || key.equals("GERMANY") || key.equals("DEUTSCHLAND")) return "Deutschland";
-        if (key.equals("DE")) return "Deutschland";
+        String raw = code == null ? "" : code.trim();
+        if (raw.isEmpty()) return "Deutschland";
+        String key = raw.toUpperCase(java.util.Locale.ROOT);
+        if (key.equals("GERMANY") || key.equals("DEUTSCHLAND") || key.equals("DE")) return "Deutschland";
         String name = COUNTRY_NAMES.get(key);
-        return name == null ? "Deutschland" : name;
+        if (name != null) return name;
+        for (String value : COUNTRY_NAMES.values()) {
+            if (value.equalsIgnoreCase(raw)) return value;
+        }
+        return "Deutschland";
     }
 
     static GradientDrawable rounded(Context context, int fill, float radiusDp, Integer stroke, float strokeDp) {

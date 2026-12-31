@@ -1,6 +1,5 @@
 package tk.stegmann.sendpilot;
 
-import android.app.AlertDialog;
 import android.graphics.Typeface;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -10,7 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Paketschein-Anzeige und -Aktionen (PDF, Melden, Verschickt) als Bausteine
+ * Paketschein-Anzeige und -Aktionen (PDF, Verschickt) als Bausteine
  * für die gemeinsame Verkaufsliste.
  */
 final class LabelCard {
@@ -85,7 +84,6 @@ final class LabelCard {
         row.addView(actionChip(activity, "Original", () -> downloadPdf(activity, parcel, "original", false, fallbackTitle)));
         row.addView(actionChip(activity, "Öffnen", () -> downloadPdf(activity, parcel, "a4_centered", true, fallbackTitle)));
         if ("open".equals(status)) {
-            row.addView(actionChip(activity, "Melden", () -> startReport(activity, parcel, onChanged)));
             row.addView(actionChip(activity, "Als verschickt", () -> setShipped(activity, parcel, true, onChanged)));
         } else if ("shipped".equals(status)) {
             row.addView(actionChip(activity, "Verschickt aufheben", () -> setShipped(activity, parcel, false, onChanged)));
@@ -227,79 +225,6 @@ final class LabelCard {
                 if (onChanged != null) onChanged.run();
             } else {
                 activity.toast(result.optString("error", "Markieren fehlgeschlagen."));
-            }
-        });
-    }
-
-    private static void startReport(MainActivity activity, JSONObject parcel, Runnable onChanged) {
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("recipient", parcel.optString("recipient", ""));
-        } catch (Exception ignored) {
-        }
-        activity.toast("Passende eBay-Bestellung wird gesucht …");
-        activity.engineCall("labels.candidates", payload, result -> {
-            JSONArray candidates = result.optJSONArray("candidates");
-            int count = candidates == null ? 0 : candidates.length();
-            if (!result.optBoolean("ok", true) || count == 0) {
-                new AlertDialog.Builder(activity)
-                    .setTitle("An eBay melden")
-                    .setMessage("Keine passende eBay-Bestellung zu „" + parcel.optString("recipient", "")
-                        + "“ gefunden. Prüfe den Empfängernamen oder verbinde eBay in den Einstellungen.")
-                    .setPositiveButton("OK", null)
-                    .show();
-                return;
-            }
-            String[] labels = new String[count];
-            final int[] selected = {0};
-            for (int i = 0; i < count; i++) {
-                JSONObject candidate = candidates.optJSONObject(i);
-                if (candidate == null) {
-                    labels[i] = "–";
-                    continue;
-                }
-                labels[i] = candidate.optString("item", "Ohne Titel") + "\n"
-                    + candidate.optString("buyer", "") + " · "
-                    + EbayImportScreen.formatDate(candidate.optString("createdDate", "")) + " · "
-                    + candidate.optString("orderId", "");
-            }
-            String carrier = parcel.optString("carrier", "");
-            String carrierText = carrier.isEmpty() ? "DPD (Standard)" : carrier;
-            new AlertDialog.Builder(activity)
-                .setTitle("An eBay melden")
-                .setMessage("Sendungsnummer " + parcel.optString("trackingNumber", "")
-                    + " · Versanddienst " + carrierText)
-                .setSingleChoiceItems(labels, 0, (dialog, which) -> selected[0] = which)
-                .setNegativeButton("Abbrechen", null)
-                .setPositiveButton("Melden", (dialog, which) -> {
-                    JSONObject candidate = candidates.optJSONObject(selected[0]);
-                    if (candidate != null) sendReport(activity, parcel, candidate, onChanged);
-                })
-                .show();
-        });
-    }
-
-    private static void sendReport(MainActivity activity, JSONObject parcel, JSONObject candidate, Runnable onChanged) {
-        String detectedCarrier = parcel.optString("carrier", "");
-        final String carrier = detectedCarrier.isEmpty() ? "DPD" : detectedCarrier;
-        JSONObject payload = new JSONObject();
-        try {
-            payload.put("orderId", candidate.optString("orderId", ""));
-            payload.put("trackingNumber", parcel.optString("trackingNumber", ""));
-            payload.put("shippingCarrierCode", carrier);
-            payload.put("pdfDataId", parcel.optString("dataid", ""));
-            String item = parcel.optString("article", "");
-            if (item.isEmpty()) item = candidate.optString("item", "");
-            payload.put("item", item);
-        } catch (Exception ignored) {
-        }
-        activity.toast("Sendung wird an eBay gemeldet …");
-        activity.engineCall("labels.report", payload, result -> {
-            if (result.optBoolean("ok", false)) {
-                activity.toast("✓ An eBay gemeldet (" + carrier + ").");
-                if (onChanged != null) onChanged.run();
-            } else {
-                activity.toast(result.optString("error", "Melden fehlgeschlagen."));
             }
         });
     }

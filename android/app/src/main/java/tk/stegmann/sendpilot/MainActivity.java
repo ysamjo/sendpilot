@@ -1,7 +1,6 @@
 package tk.stegmann.sendpilot;
 
 import android.annotation.SuppressLint;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -10,10 +9,8 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
@@ -22,21 +19,14 @@ import android.util.Base64;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
@@ -59,13 +49,15 @@ import java.util.Locale;
  *  2. LabelScreen       (Maße, Empfänger, Absender)
  *
  * Die Klick-n-Schick-Portalseiten laufen im Hintergrund (PortalEngine) und in
- * einem sichtbaren Fenster (sheetOverlay) für Zahlung, Login-Fallback und eBay-Login.
+ * einem sichtbaren Fenster (sheetOverlay) für Zahlung, Login-Fallback und den
+ * Klick-n-Schick eBay-Import.
  * Die Kasse selbst ist die native Seite CheckoutScreen.
  */
 public final class MainActivity extends ComponentActivity {
     private static final String TAG = "SendPilot";
     static final String BASE_URL = "https://www.klick-n-schick.com";
     static final String PORTAL_URL = BASE_URL + "/portal/";
+    static final String EBAY_IMPORT_URL = BASE_URL + "/portal/ebayimport";
     static final String LABEL_URL = BASE_URL + "/portal/paketschein/paketversand";
 
     private static final String[] TAB_TITLES = {
@@ -77,12 +69,8 @@ public final class MainActivity extends ComponentActivity {
         "Maße, Empfänger und Versand"
     };
 
-    private static final String KEY_CONFIG = "sendpilot.ebay.api";
-    private static final String KEY_TOKENS = "sendpilot.ebay.tokens";
-
     private PortalEngine engine;
     private WebView engineWebView;
-    private EbayClient ebayClient;
 
     private View sheetOverlay;
     private WebView sheetWebView;
@@ -101,25 +89,14 @@ public final class MainActivity extends ComponentActivity {
 
     private int currentTab = -1;
 
-    // --- sichtbares Portal-Fenster (Zahlung/Login-Fallback/Auth) ---
+    // --- sichtbares Portal-Fenster (Zahlung/Login-Fallback/eBay-Import) ---
     private String pendingSheetAction = null;
     private JSONObject pendingSheetPayload = null;
     private Runnable sheetOnClosed = null;
     private boolean sheetAdapterReady = false;
     private boolean pendingSheetSent = false;
     private boolean sheetBridgeAttached = false;
-
-    // --- eBay-OAuth ---
-    private boolean authInProgress = false;
-    private boolean expectingAuthResult = false;
-    private boolean sheetForAuth = false;
     private boolean sheetMobileInjected = false;
-    private String pendingAuthCode = null;
-    private String pendingAuthError = null;
-
-    // --- Einstellungen ---
-    private AlertDialog settingsDialog;
-    private TextView settingsStatus;
 
     // --- Skript-Caches ---
     private String bridgeScript;
@@ -132,6 +109,14 @@ public final class MainActivity extends ComponentActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        SharedPreferences prefs = getSharedPreferences(NativeBridge.PREFS, MODE_PRIVATE);
+        if (prefs.contains("sendpilot.ebay.api") || prefs.contains("sendpilot.ebay.tokens")) {
+            prefs.edit()
+                .remove("sendpilot.ebay.api")
+                .remove("sendpilot.ebay.tokens")
+                .apply();
+        }
 
         View root = findViewById(R.id.root_container);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
@@ -154,7 +139,6 @@ public final class MainActivity extends ComponentActivity {
         };
 
         findViewById(R.id.btn_refresh).setOnClickListener(v -> refreshCurrentTab());
-        findViewById(R.id.btn_settings).setOnClickListener(v -> showEbaySettingsDialog());
         for (int i = 0; i < tabViews.length; i++) {
             final int index = i;
             tabViews[i].setOnClickListener(v -> selectTab(index));
@@ -170,7 +154,6 @@ public final class MainActivity extends ComponentActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        ebayClient = new EbayClient(this);
         setupEngine();
         setupSheet();
         setupCheckout();
@@ -294,6 +277,17 @@ public final class MainActivity extends ComponentActivity {
 
     void openPortalLogin(Runnable onClosed) {
         openSheet("Klick-n-Schick Login", PORTAL_URL, null, null, () -> {
+            if (onClosed != null) {
+                onClosed.run();
+            } else {
+                ebayScreen.invalidate();
+                if (currentTab == 0) ebayScreen.refresh();
+            }
+        });
+    }
+
+    void openPortalEbayImport(Runnable onClosed) {
+        openSheet("eBay-Import · Klick-n-Schick", EBAY_IMPORT_URL, null, null, () -> {
             ebayScreen.invalidate();
             if (currentTab == 0) ebayScreen.refresh();
             if (onClosed != null) onClosed.run();
@@ -391,12 +385,7 @@ public final class MainActivity extends ComponentActivity {
 
     private boolean handleSheetNavigation(String url) {
         if (url == null) return true;
-        if (url.startsWith("https://ddopcgannoebebnoeedclaoocklgddoi.chromiumapp.org/")) {
-            completeAuth(url);
-            return true;
-        }
         if (isPortalUrl(url)) return false;
-        if (authInProgress && url.startsWith("https://")) return false;
         openExternal(url);
         return true;
     }
@@ -475,8 +464,8 @@ public final class MainActivity extends ComponentActivity {
         sheetAdapterReady = false;
         sheetMobileInjected = false;
         pendingSheetSent = false;
-        // JS-Brücke niemals an OAuth-/Fremdseiten hängen.
-        setSheetBridgeEnabled(!sheetForAuth && isPortalUrl(url));
+        // JS-Brücke nur an Portal-Seiten mit auszuführender Aktion hängen (Minimal-Rechte).
+        setSheetBridgeEnabled(isPortalUrl(url) && action != null);
         sheetOverlay.setVisibility(View.VISIBLE);
         sheetProgress.setVisibility(View.VISIBLE);
         sheetWebView.loadUrl(url);
@@ -492,295 +481,9 @@ public final class MainActivity extends ComponentActivity {
         pendingSheetPayload = null;
         sheetAdapterReady = false;
         pendingSheetSent = false;
-        if (sheetForAuth || authInProgress) {
-            authInProgress = false;
-            sheetForAuth = false;
-            pendingAuthCode = null;
-            pendingAuthError = "Anmeldung abgebrochen.";
-            JSONObject status = ebayClient.statusFromPrefs();
-            try {
-                status.put("error", pendingAuthError);
-            } catch (Exception ignored) {
-            }
-            updateEbayStatus(status.toString());
-        }
         Runnable callback = sheetOnClosed;
         sheetOnClosed = null;
         if (callback != null) callback.run();
-    }
-
-    // --- eBay-Anmeldung (OAuth im sichtbaren Fenster) ----------------------
-
-    void startAuthFlow(String url) {
-        if (url == null || !url.startsWith("https://")) {
-            toast("Ungültige eBay-Anmeldeadresse.");
-            return;
-        }
-        if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
-        authInProgress = true;
-        expectingAuthResult = true;
-        sheetForAuth = true;
-        openSheet("Mit eBay verbinden", url, null, null, null);
-    }
-
-    private void completeAuth(String redirectUrl) {
-        Uri uri = Uri.parse(redirectUrl);
-        String code = uri.getQueryParameter("code");
-        String error = uri.getQueryParameter("error_description");
-        if (error == null || error.isEmpty()) error = uri.getQueryParameter("error");
-        pendingAuthCode = code == null ? "" : code;
-        pendingAuthError = error == null ? "" : error;
-        authInProgress = false;
-        sheetForAuth = false;
-        sheetOverlay.setVisibility(View.GONE);
-        sheetWebView.stopLoading();
-        sheetWebView.loadUrl("about:blank");
-        setSheetBridgeEnabled(false);
-        pendingSheetAction = null;
-        pendingSheetPayload = null;
-        sheetAdapterReady = false;
-        if (!pendingAuthError.isEmpty()) {
-            JSONObject status = ebayClient.statusFromPrefs();
-            try {
-                status.put("error", pendingAuthError);
-            } catch (Exception ignored) {
-            }
-            updateEbayStatus(status.toString());
-            return;
-        }
-        toast("eBay-Verbindung wird abgeschlossen …");
-        ebayClient.exchangeCode(pendingAuthCode, status -> updateEbayStatus(status.toString()));
-    }
-
-    void connectEbay() {
-        String url = ebayClient.buildAuthorizeUrl("sp-" + System.currentTimeMillis());
-        if (url == null) {
-            toast("Bitte zuerst die eBay-API einrichten.");
-            showEbaySettingsDialog();
-            return;
-        }
-        startAuthFlow(url);
-    }
-
-    void updateEbayStatus(String json) {
-        try {
-            JSONObject status = new JSONObject(json == null ? "{}" : json);
-            String text = formatEbayStatus(status);
-            if (settingsStatus != null) settingsStatus.setText(text);
-            if (expectingAuthResult) {
-                expectingAuthResult = false;
-                String error = status.optString("error", "");
-                if (!error.isEmpty()) {
-                    toast("eBay: " + error);
-                } else if (status.optBoolean("connected", false)) {
-                    toast("Mit eBay verbunden.");
-                    ebayScreen.invalidate();
-                    if (currentTab == 0) ebayScreen.refresh();
-                }
-            }
-        } catch (Exception error) {
-            Log.w(TAG, "eBay-Status nicht lesbar", error);
-        }
-    }
-
-    // --- eBay-API-Einstellungen --------------------------------------------
-
-    void showEbaySettingsDialog() {
-        JSONObject config = readJsonPref(KEY_CONFIG);
-
-        int pad = dp(20);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(pad, dp(4), pad, 0);
-
-        TextView hint = new TextView(this);
-        hint.setText("Zugang aus dem eBay-Entwicklerkonto (Produktions-Keyset). Die RuName nutzt die Rücksprung-URL der Extension.");
-        hint.setTextSize(13);
-        hint.setTextColor(getColor(R.color.muted));
-        hint.setPadding(0, 0, 0, dp(10));
-        content.addView(hint);
-
-        EditText clientId = makeInput("App-ID (Client-ID)", config.optString("clientId", ""), false);
-        content.addView(fieldLabel("App-ID (Client-ID)"));
-        content.addView(clientId);
-
-        EditText clientSecret = makeInput("Cert-ID (Client-Secret)", config.optString("clientSecret", ""), true);
-        content.addView(fieldLabel("Cert-ID (Client-Secret)"));
-        content.addView(clientSecret);
-
-        EditText ruName = makeInput("RuName", config.optString("ruName", ""), false);
-        content.addView(fieldLabel("RuName"));
-        content.addView(ruName);
-
-        content.addView(fieldLabel("Umgebung"));
-        RadioGroup envGroup = new RadioGroup(this);
-        envGroup.setOrientation(RadioGroup.HORIZONTAL);
-        RadioButton prod = new RadioButton(this);
-        prod.setId(View.generateViewId());
-        prod.setText("Produktion");
-        RadioButton sandbox = new RadioButton(this);
-        sandbox.setId(View.generateViewId());
-        sandbox.setText("Sandbox");
-        envGroup.addView(prod);
-        envGroup.addView(sandbox);
-        if ("sandbox".equals(config.optString("env", "production"))) envGroup.check(sandbox.getId());
-        else envGroup.check(prod.getId());
-        content.addView(envGroup);
-
-        Button save = new Button(this);
-        save.setText("Speichern");
-        save.setAllCaps(false);
-        content.addView(withTopMargin(save, dp(12)));
-
-        Button connect = new Button(this);
-        connect.setText("Mit eBay verbinden");
-        connect.setAllCaps(false);
-        connect.setBackgroundTintList(ColorStateList.valueOf(getColor(R.color.brand_blue)));
-        connect.setTextColor(getColor(R.color.surface));
-        content.addView(withTopMargin(connect, dp(8)));
-
-        Button disconnect = new Button(this);
-        disconnect.setText("Verbindung trennen");
-        disconnect.setAllCaps(false);
-        content.addView(withTopMargin(disconnect, dp(4)));
-
-        settingsStatus = new TextView(this);
-        settingsStatus.setTextSize(13);
-        settingsStatus.setTextColor(getColor(R.color.text));
-        settingsStatus.setPadding(0, dp(10), 0, dp(4));
-        settingsStatus.setText(formatEbayStatus(statusFromPrefs()));
-        content.addView(settingsStatus);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
-
-        settingsDialog = new AlertDialog.Builder(this)
-            .setTitle("eBay-API")
-            .setView(scroll)
-            .setNegativeButton("Schließen", null)
-            .create();
-
-        save.setOnClickListener(v -> {
-            if (saveEbayConfig(clientId, clientSecret, ruName, envGroup, prod)) {
-                toast("eBay-Zugang gespeichert.");
-                settingsStatus.setText(formatEbayStatus(ebayClient.statusFromPrefs()));
-            }
-        });
-
-        connect.setOnClickListener(v -> {
-            if (!saveEbayConfig(clientId, clientSecret, ruName, envGroup, prod)) return;
-            settingsDialog.dismiss();
-            connectEbay();
-        });
-
-        disconnect.setOnClickListener(v -> {
-            ebayClient.disconnect();
-            settingsStatus.setText("Verbindung getrennt. Nicht verbunden.");
-        });
-
-        settingsDialog.show();
-        if (settingsDialog.getWindow() != null) {
-            settingsDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        }
-        settingsStatus.setText(formatEbayStatus(ebayClient.statusFromPrefs()));
-    }
-
-    private boolean saveEbayConfig(EditText clientId, EditText clientSecret, EditText ruName,
-                                   RadioGroup envGroup, RadioButton prod) {
-        String cid = clientId.getText().toString().trim();
-        String secret = clientSecret.getText().toString().trim();
-        String ru = ruName.getText().toString().trim();
-        if (cid.isEmpty() || secret.isEmpty() || ru.isEmpty()) {
-            toast("App-ID, Cert-ID und RuName sind Pflicht.");
-            return false;
-        }
-        try {
-            JSONObject config = new JSONObject();
-            config.put("clientId", cid);
-            config.put("clientSecret", secret);
-            config.put("ruName", ru);
-            config.put("env", envGroup.getCheckedRadioButtonId() == prod.getId() ? "production" : "sandbox");
-            getSharedPreferences(NativeBridge.PREFS, MODE_PRIVATE)
-                .edit().putString(KEY_CONFIG, config.toString()).apply();
-            return true;
-        } catch (Exception error) {
-            toast("Speichern fehlgeschlagen: " + error.getMessage());
-            return false;
-        }
-    }
-
-    private JSONObject statusFromPrefs() {
-        JSONObject config = readJsonPref(KEY_CONFIG);
-        JSONObject tokens = readJsonPref(KEY_TOKENS);
-        JSONObject status = new JSONObject();
-        try {
-            String scope = tokens.optString("scope", "");
-            boolean write = false;
-            for (String part : scope.split("\\s+")) {
-                if ("https://api.ebay.com/oauth/api_scope/sell.fulfillment".equals(part)) write = true;
-            }
-            boolean connected = tokens.has("refreshToken") && !tokens.optString("refreshToken", "").isEmpty();
-            status.put("configured", config.has("clientId") && config.has("clientSecret") && config.has("ruName"));
-            status.put("connected", connected);
-            status.put("hasWriteScope", write);
-            status.put("needsReauth", connected && !write);
-        } catch (Exception ignored) {
-        }
-        return status;
-    }
-
-    private String formatEbayStatus(JSONObject status) {
-        String error = status.optString("error", "");
-        if (!error.isEmpty()) return "Fehler: " + error;
-        boolean configured = status.optBoolean("configured", false);
-        boolean connected = status.optBoolean("connected", false);
-        boolean write = status.optBoolean("hasWriteScope", false);
-        if (!configured) return "Noch nicht eingerichtet. App-ID, Cert-ID und RuName eintragen.";
-        if (!connected) return "Konfiguriert, aber nicht verbunden. Auf „Mit eBay verbinden“ tippen.";
-        if (write) return "Verbunden mit Schreibrechten (Bestellungen lesen, Sendungen melden).";
-        return "Verbunden, aber nur Lese-Rechte. Bitte neu verbinden.";
-    }
-
-    private JSONObject readJsonPref(String key) {
-        try {
-            String raw = getSharedPreferences(NativeBridge.PREFS, MODE_PRIVATE).getString(key, "");
-            return raw == null || raw.isEmpty() ? new JSONObject() : new JSONObject(raw);
-        } catch (Exception ignored) {
-            return new JSONObject();
-        }
-    }
-
-    private TextView fieldLabel(String text) {
-        TextView label = new TextView(this);
-        label.setText(text);
-        label.setTextSize(12);
-        label.setTextColor(getColor(R.color.muted));
-        label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        label.setPadding(0, dp(8), 0, dp(2));
-        return label;
-    }
-
-    private EditText makeInput(String hint, String value, boolean password) {
-        EditText edit = new EditText(this);
-        edit.setHint(hint);
-        edit.setText(value);
-        edit.setSingleLine(true);
-        edit.setTextSize(16);
-        edit.setMinHeight(dp(48));
-        edit.setPadding(dp(10), dp(12), dp(10), dp(12));
-        edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-            | (password ? android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD : 0));
-        return edit;
-    }
-
-    private View withTopMargin(View view, int topPx) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        params.topMargin = topPx;
-        view.setLayoutParams(params);
-        return view;
     }
 
     // --- Navigation, Hilfen -------------------------------------------------
@@ -971,14 +674,8 @@ public final class MainActivity extends ComponentActivity {
         runOnUiThread(() -> android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show());
     }
 
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
     @Override
     protected void onDestroy() {
-        if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
-        if (ebayClient != null) ebayClient.shutdown();
         if (engine != null) engine.destroy();
         if (engineWebView != null) {
             engineWebView.removeJavascriptInterface("SendPilotNative");
