@@ -159,6 +159,17 @@ check('SENDPILOT_OPEN, SENDPILOT_PERSIST_COOKIES und SENDPILOT_INFO funktioniere
     assert.strictEqual(infoRes.ok, true);
 });
 
+check('eBay-API-Nachrichten ohne Token liefern saubere No-ops bzw. Hinweise', async () => {
+    const { chrome } = loadBridge();
+    assert.deepStrictEqual(await sendMessage(chrome, { type: 'SENDPILOT_EBAY_SYNC' }), { ok: true, count: 0, orders: [] });
+    assert.deepStrictEqual(await sendMessage(chrome, { type: 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS' }), { ok: true, fulfillments: [] });
+    for (const apiType of ['SENDPILOT_EBAY_GET_OPEN_ORDERS', 'SENDPILOT_EBAY_CREATE_FULFILLMENT']) {
+        const res = await sendMessage(chrome, { type: apiType });
+        assert.strictEqual(res.ok, false);
+        assert.match(res.error, /eBay-API-Token/);
+    }
+});
+
 // --- Entfernte tote eBay-API-/OAuth-Teile ------------------------------
 
 check('Keine toten NativeBridge-Aufrufe, OAuth-Globals oder fetch-Patches vorhanden', async () => {
@@ -174,17 +185,9 @@ check('Keine toten NativeBridge-Aufrufe, OAuth-Globals oder fetch-Patches vorhan
     assert.strictEqual(/N\.(?:http|beginAuth|openEbaySettings|onEbayStatus)\b/.test(bridgeSource), false);
     assert.strictEqual(/api\.ebay\.com|auth\.ebay\.com/.test(bridgeSource), false);
 
-    for (const deadType of [
-        'SENDPILOT_EBAY_SYNC',
-        'SENDPILOT_EBAY_GET_OPEN_ORDERS',
-        'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS',
-        'SENDPILOT_EBAY_CREATE_FULFILLMENT',
-        'SENDPILOT_OPEN_OPTIONS'
-    ]) {
-        const res = await sendMessage(chrome, { type: deadType });
-        assert.strictEqual(res.ok, false);
-        assert.match(res.error, /Unbekannte Nachricht/);
-    }
+    const res = await sendMessage(chrome, { type: 'SENDPILOT_OPEN_OPTIONS' });
+    assert.strictEqual(res.ok, false);
+    assert.match(res.error, /Unbekannte Nachricht/);
 });
 
 // --- Läufe -------------------------------------------------------------

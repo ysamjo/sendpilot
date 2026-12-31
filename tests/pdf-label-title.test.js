@@ -1,6 +1,6 @@
 /* Selbsttests für den eBay-Auktionstitel am PDF-Rand (mit echtem pdf-lib)
- * Prüft sowohl die Chrome-Extension (src/klick-n-schick.js) als auch den
- * Android-Adapter (android/app/src/main/assets/app-adapter.js).
+ * Prüft die Chrome-Extension-Logik (src/klick-n-schick.js), die auch direkt
+ * in der Android-WebView läuft.
  * Aufruf: node tests/pdf-label-title.test.js
  */
 'use strict';
@@ -30,12 +30,6 @@ const knsSandbox = new Function(
     'loadPdfLib',
     `${pdfBlock}\nreturn { processLabelPdf, sanitizePdfText, wrapPdfText, extractLegoSetNumber, formatPdfMarginTitle };`
 )(async () => PDFLib);
-
-// ---------------------------------------------------------------------------
-// Android-Adapter mit echtem PDFLib auf globalThis laden
-// ---------------------------------------------------------------------------
-globalThis.PDFLib = PDFLib;
-const androidAdapter = require(path.join(ROOT, 'android', 'app', 'src', 'main', 'assets', 'app-adapter.js'));
 
 // ---------------------------------------------------------------------------
 // Hilfsfunktionen: synthetisches A4-Etikett erzeugen & PDF-Content-Streams lesen
@@ -99,7 +93,7 @@ function decodePdfHexStrings(streamText) {
 const tests = [];
 function check(name, fn) { tests.push({ name, fn }); }
 
-console.log('SendPilot PDF-Randtitel (Extension + Android)');
+console.log('SendPilot PDF-Randtitel (klick-n-schick.js)');
 
 check('Extension A4 zentriert: druckt bei Nicht-LEGO den ganzen eBay-Titel am oberen Rand', async () => {
     const srcBytes = await makeSampleJasperA4Pdf();
@@ -169,7 +163,7 @@ check('Extension A4: sehr langer Nicht-LEGO-Titel bricht um und überschneidet n
     assert.ok(yMatches.every((y) => y > 700), `Alle Titelzeilen bleiben oberhalb des Etiketts (${yMatches.join(', ')})`);
 });
 
-check('formatPdfMarginTitle: LEGO-Setnummer-Regeln für Extension und Android identisch', () => {
+check('formatPdfMarginTitle: LEGO-Setnummer-Regeln', () => {
     const cases = [
         ['LEGO Star Wars 75288 AT-AT Walker Neu OVP', '75288'],
         ['LEGO® Technic 42115 Lamborghini Sián FKP 37', '42115'],
@@ -199,7 +193,6 @@ check('formatPdfMarginTitle: LEGO-Setnummer-Regeln für Extension und Android id
     ];
     for (const [input, expected] of cases) {
         assert.strictEqual(knsSandbox.formatPdfMarginTitle(input), expected, `Extension: ${input}`);
-        assert.strictEqual(androidAdapter.formatPdfMarginTitle(input), expected, `Android: ${input}`);
     }
 });
 
@@ -222,53 +215,6 @@ check('wrapPdfText bricht überlanges Einzelwort korrekt zeichenweise um', async
     assert.ok(!lines[1].startsWith('ABCDEF'), `Zweite Zeile darf nicht wieder am Anfang starten: ${lines[1]}`);
 });
 
-check('Android-Adapter processLabelPdf: druckt bei LEGO nur die Setnummer auf A4 und A6', async () => {
-    assert.strictEqual(typeof androidAdapter.processLabelPdf, 'function',
-        'app-adapter.js muss processLabelPdf exportieren');
-    const srcBytes = await makeSampleJasperA4Pdf();
-    const a4Bytes = await androidAdapter.processLabelPdf(srcBytes, 'a4_centered', {
-        title: 'LEGO Ideas 21335 Motorisierter Leuchtturm'
-    });
-    const decodedA4 = decodePdfHexStrings(extractDecompressedStreams(a4Bytes));
-    assert.ok(decodedA4.includes('21335'), 'Android A4-PDF enthält die LEGO-Setnummer');
-    assert.ok(!decodedA4.includes('Motorisierter Leuchtturm'), 'Android A4-PDF druckt keinen vollen LEGO-Titel');
-
-    const a6Bytes = await androidAdapter.processLabelPdf(srcBytes, 'a6_label', {
-        title: 'LEGO Ideas 21335 Motorisierter Leuchtturm'
-    });
-    const decodedA6 = decodePdfHexStrings(extractDecompressedStreams(a6Bytes));
-    assert.ok(decodedA6.includes('21335'), 'Android A6-PDF enthält die LEGO-Setnummer');
-    assert.ok(!decodedA6.includes('Motorisierter Leuchtturm'), 'Android A6-PDF druckt keinen vollen LEGO-Titel');
-});
-
-check('Android-Adapter sanitizePdfText, wrapPdfText und formatOrderPdfTitle', async () => {
-    const doc = await PDFLib.PDFDocument.create();
-    const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
-
-    const sanitized = androidAdapter.sanitizePdfText('🔥 LEGO 75288 – Łódź ★ OVP ✅', font);
-    assert.ok(sanitized.includes('LEGO 75288'));
-    assert.ok(sanitized.includes('OVP'));
-    assert.ok(!sanitized.includes('🔥'));
-
-    const word = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    const lines = androidAdapter.wrapPdfText(word, font, 10, 120, 2);
-    assert.strictEqual(lines.length, 2);
-    assert.ok(lines[0].startsWith('ABCDEF'));
-    assert.ok(lines[1].endsWith('...'));
-    assert.ok(!lines[1].startsWith('ABCDEF'));
-
-    assert.strictEqual(
-        androidAdapter.formatOrderPdfTitle({
-            item: 'LEGO A',
-            lineItems: [
-                { quantity: 2, title: 'LEGO A' },
-                { quantity: 1, title: 'LEGO B' }
-            ]
-        }),
-        '2x LEGO A | LEGO B'
-    );
-});
-
 check('Mehrseitiges PDF: jede Seite erhält den eBay-Auktionstitel am Rand', async () => {
     const doc = await PDFLib.PDFDocument.create();
     const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
@@ -278,15 +224,13 @@ check('Mehrseitiges PDF: jede Seite erhält den eBay-Auktionstitel am Rand', asy
     }
     const srcBytes = await doc.save();
 
-    for (const fn of [knsSandbox.processLabelPdf, androidAdapter.processLabelPdf]) {
-        const outBytes = await fn(srcBytes, 'a4_centered', { title: 'LEGO 10294 Titanic Neu OVP' });
-        const outDoc = await PDFLib.PDFDocument.load(outBytes);
-        assert.strictEqual(outDoc.getPageCount(), 2);
-        const decoded = decodePdfHexStrings(extractDecompressedStreams(outBytes));
-        const occurrences = decoded.split('10294').length - 1;
-        assert.strictEqual(occurrences, 2, `Setnummer muss auf beiden Seiten stehen (gefunden: ${occurrences})`);
-        assert.ok(!decoded.includes('Titanic'), 'Restlicher LEGO-Titel darf nicht auf den Seiten stehen');
-    }
+    const outBytes = await knsSandbox.processLabelPdf(srcBytes, 'a4_centered', { title: 'LEGO 10294 Titanic Neu OVP' });
+    const outDoc = await PDFLib.PDFDocument.load(outBytes);
+    assert.strictEqual(outDoc.getPageCount(), 2);
+    const decoded = decodePdfHexStrings(extractDecompressedStreams(outBytes));
+    const occurrences = decoded.split('10294').length - 1;
+    assert.strictEqual(occurrences, 2, `Setnummer muss auf beiden Seiten stehen (gefunden: ${occurrences})`);
+    assert.ok(!decoded.includes('Titanic'), 'Restlicher LEGO-Titel darf nicht auf den Seiten stehen');
 });
 
 check('Winzige oder schmale PDF-Seiten crashen nicht und überlaufen nicht', async () => {
@@ -295,12 +239,10 @@ check('Winzige oder schmale PDF-Seiten crashen nicht und überlaufen nicht', asy
     tinyPage.drawRectangle({ x: 2, y: 36, width: 20, height: 20 });
     const tinyBytes = await tinyDoc.save();
 
-    for (const fn of [knsSandbox.processLabelPdf, androidAdapter.processLabelPdf]) {
-        const outA4 = await fn(tinyBytes, 'a4_centered', { title: 'LEGO Test' });
-        assert.strictEqual((await PDFLib.PDFDocument.load(outA4)).getPageCount(), 1);
-        const outA6 = await fn(tinyBytes, 'a6_label', { title: 'LEGO Test' });
-        assert.strictEqual((await PDFLib.PDFDocument.load(outA6)).getPageCount(), 1);
-    }
+    const outA4 = await knsSandbox.processLabelPdf(tinyBytes, 'a4_centered', { title: 'LEGO Test' });
+    assert.strictEqual((await PDFLib.PDFDocument.load(outA4)).getPageCount(), 1);
+    const outA6 = await knsSandbox.processLabelPdf(tinyBytes, 'a6_label', { title: 'LEGO Test' });
+    assert.strictEqual((await PDFLib.PDFDocument.load(outA6)).getPageCount(), 1);
 
     // Kürzere Seite, auf der nur 1 Zeile in den oberen Rand passt -> sauber mit "..." gekürzt
     const shortDoc = await PDFLib.PDFDocument.create();
@@ -308,11 +250,9 @@ check('Winzige oder schmale PDF-Seiten crashen nicht und überlaufen nicht', asy
     shortPage.drawRectangle({ x: 5, y: 75, width: 120, height: 55 });
     const shortBytes = await shortDoc.save();
     const longTitle = 'Playmobil Ritterburg Neu OVP Originalverpackt Sammlerzustand Mit Versandkarton Extra Lang';
-    for (const fn of [knsSandbox.processLabelPdf, androidAdapter.processLabelPdf]) {
-        const outBytes = await fn(shortBytes, 'a4_centered', { title: longTitle });
-        const decoded = decodePdfHexStrings(extractDecompressedStreams(outBytes));
-        assert.ok(decoded.includes('...'), 'Überlanger Titel auf niedriger Seite wird sauber mit ... gekürzt');
-    }
+    const outBytes = await knsSandbox.processLabelPdf(shortBytes, 'a4_centered', { title: longTitle });
+    const decoded = decodePdfHexStrings(extractDecompressedStreams(outBytes));
+    assert.ok(decoded.includes('...'), 'Überlanger Titel auf niedriger Seite wird sauber mit ... gekürzt');
 });
 
 (async () => {
