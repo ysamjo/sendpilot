@@ -1,6 +1,7 @@
 package tk.stegmann.sendpilot;
 
 import android.content.SharedPreferences;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -122,7 +123,10 @@ final class LabelScreen {
         recipientName = Ui.textInput(activity, "Vor- und Nachname");
         recipientExtra = Ui.textInput(activity, "optional");
         recipientStreet = Ui.textInput(activity, "Straße und Hausnummer");
-        recipientZip = Ui.numberInput(activity, "PLZ", false);
+        recipientZip = Ui.textInput(activity, "PLZ");
+        recipientZip.setInputType(InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         recipientCity = Ui.textInput(activity, "Ort");
         recipientCountry = spinner(Ui.COUNTRIES);
 

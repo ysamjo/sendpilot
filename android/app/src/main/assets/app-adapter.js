@@ -15,6 +15,7 @@
     const PORTAL = 'https://www.klick-n-schick.com';
     const PORTAL_URL = PORTAL + '/portal/';
     const LABELS_PATH = '/portal/meinklicknschick/meinepaketscheine';
+    const EBAY_IMPORT_PATH = '/portal/ebayimport';
 
     const SALUTATIONS = ['herr', 'frau', 'dr', 'prof', 'firma', 'dipl', 'ing'];
 
@@ -151,14 +152,55 @@
             .replace(/\s+/g, ' ');
     }
 
+    const NAMED_HTML_ENTITIES = {
+        auml: 'ä', ouml: 'ö', uuml: 'ü',
+        Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü',
+        szlig: 'ß', euro: '€',
+        ndash: '–', mdash: '—',
+        laquo: '«', raquo: '»',
+        copy: '©', reg: '®', times: '×',
+        nbsp: ' ', quot: '"', apos: "'",
+        lt: '<', gt: '>', amp: '&'
+    };
+
+    const CASE_INSENSITIVE_ENTITIES = new Set([
+        'nbsp', 'quot', 'apos', 'lt', 'gt', 'amp',
+        'euro', 'szlig', 'ndash', 'mdash', 'laquo', 'raquo',
+        'copy', 'reg', 'times'
+    ]);
+
+    function resolveCountryCode(raw) {
+        const key = String(raw == null ? '' : raw).trim().toUpperCase();
+        if (!key) return '';
+        if (key === 'GERMANY' || key === 'DEUTSCHLAND') return 'DE';
+        if (COUNTRY_NAMES[key]) return key;
+        const entry = Object.entries(COUNTRY_NAMES).find(([, name]) => name.toUpperCase() === key);
+        if (entry) return entry[0];
+        if (/^[A-Z]{2}$/.test(key)) return key;
+        return '';
+    }
+
     function decodeHtmlEntities(value) {
-        return String(value == null ? '' : value)
-            .replace(/&nbsp;/gi, ' ')
-            .replace(/&quot;/gi, '"')
-            .replace(/&#39;|&apos;/gi, "'")
-            .replace(/&lt;/gi, '<')
-            .replace(/&gt;/gi, '>')
-            .replace(/&amp;/gi, '&');
+        return String(value == null ? '' : value).replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (full, entity) => {
+            if (entity.charAt(0) === '#') {
+                const isHex = entity.charAt(1) === 'x' || entity.charAt(1) === 'X';
+                const code = parseInt(entity.slice(isHex ? 2 : 1), isHex ? 16 : 10);
+                if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return full;
+                try {
+                    return String.fromCodePoint(code);
+                } catch (error) {
+                    return full;
+                }
+            }
+            if (Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, entity)) {
+                return NAMED_HTML_ENTITIES[entity];
+            }
+            const lower = entity.toLowerCase();
+            if (CASE_INSENSITIVE_ENTITIES.has(lower)) {
+                return NAMED_HTML_ENTITIES[lower];
+            }
+            return full;
+        });
     }
 
     function htmlAttr(tag, name) {
@@ -168,6 +210,366 @@
         if (match[1] !== undefined) return match[1];
         if (match[2] !== undefined) return match[2];
         return match[3] || '';
+    }
+
+    /** Zerlegt z. B. "12345 Musterstadt", "DE-12345 Musterstadt", "1234 AB Amsterdam", "12345". */
+    function parseZipCity(raw) {
+        const text = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+        if (!text) return { zip: '', city: '' };
+        const stripped = text.replace(/^[A-Z]{1,2}[-\s]+(?=\d|[A-Z]{1,2}\d)/i, '');
+        const nlMatch = stripped.match(/^(\d{4}\s?[A-Z]{2})(?:\s+(.+))?$/);
+        if (nlMatch) {
+            return { zip: nlMatch[1].trim(), city: (nlMatch[2] || '').trim() };
+        }
+        const ukMatch = stripped.match(/^([A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2})(?:\s+(.+))?$/);
+        if (ukMatch) {
+            return { zip: ukMatch[1].trim(), city: (ukMatch[2] || '').trim() };
+        }
+        const stdMatch = stripped.match(/^(\d{4,6})\s+(.+)$/);
+        if (stdMatch) {
+            return { zip: stdMatch[1].trim(), city: stdMatch[2].trim() };
+        }
+        const zipOnly = stripped.match(/^(\d{4,6})$/);
+        if (zipOnly) {
+            return { zip: zipOnly[1].trim(), city: '' };
+        }
+        return { zip: '', city: text };
+    }
+
+    /** Zerlegt span[title*="::"] von Klick-n-Schick in eine strukturierte Adresse. */
+    function parsePortalAddress(rawTitle, options) {
+        const source = options && options.decoded
+            ? String(rawTitle == null ? '' : rawTitle)
+            : decodeHtmlEntities(String(rawTitle == null ? '' : rawTitle));
+        const parts = source
+            .split('::')
+            .map((part) => part.replace(/\s+/g, ' ').trim());
+        if (parts.length < 3) return null;
+        const start = /^adresse$/i.test(parts[0]) ? 1 : 0;
+        const tailLen = parts.length - start;
+        if (tailLen < 3) return null;
+        const buyer = parts[start] || '';
+        if (!buyer) return null;
+
+        let street = '';
+        let zipCity = { zip: '', city: '' };
+        let countryRaw = '';
+
+        if (tailLen >= 5 && parseZipCity(parts[start + 3]).zip) {
+            street = [parts[start + 1], parts[start + 2]].filter(Boolean).join(', ');
+            zipCity = parseZipCity(parts[start + 3]);
+            countryRaw = parts[start + 4] || '';
+        } else {
+            street = parts[start + 1] || '';
+            zipCity = parseZipCity(parts[start + 2] || '');
+            countryRaw = parts[start + 3] || '';
+        }
+
+        if (!zipCity.zip) return null;
+
+        return {
+            buyer,
+            street,
+            zip: zipCity.zip,
+            city: zipCity.city,
+            country: countryName(countryRaw),
+            countryCode: resolveCountryCode(countryRaw)
+        };
+    }
+
+    function fnv1aHex(input) {
+        const text = String(input == null ? '' : input);
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+        return hash.toString(16).padStart(8, '0');
+    }
+
+    function assignStableOrderIds(orders) {
+        const seen = new Map();
+        for (const order of orders) {
+            const keySource = [
+                normalizeText(order.buyer),
+                normalizeText(order.street),
+                normalizeText(order.zip),
+                normalizeText(order.item),
+                normalizeText(order.createdDate)
+            ].join('|');
+            const baseId = 'kns-' + fnv1aHex(keySource);
+            const count = (seen.get(baseId) || 0) + 1;
+            seen.set(baseId, count);
+            order.orderId = count === 1 ? baseId : `${baseId}-${count}`;
+        }
+        return orders;
+    }
+
+    function isHeaderRow(cells, hasTh) {
+        if (cells.some((cell) => cell.addrTitle)) return false;
+        if (hasTh) return true;
+        if (cells.length < 2) return false;
+        const joined = cells.map((cell) => cell.text).join(' ');
+        return /artikel|titel|produkt/i.test(joined)
+            || /preis|betrag|summe/i.test(joined)
+            || /datum|kaufdatum/i.test(joined);
+    }
+
+    function extractTablesByClass(html, className) {
+        const source = String(html || '').replace(/<!--[\s\S]*?-->/g, '');
+        const results = [];
+        const tagRegex = /<\/?table\b[^>]*>/gi;
+        const classPattern = new RegExp('(?:^|\\s)' + className + '(?:\\s|$)', 'i');
+        const stack = [];
+        let match;
+        while ((match = tagRegex.exec(source)) !== null) {
+            const tag = match[0];
+            if (!/^<\/table/i.test(tag)) {
+                const cls = htmlAttr(tag, 'class');
+                stack.push({
+                    start: match.index + tag.length,
+                    matched: classPattern.test(cls)
+                });
+            } else if (stack.length > 0) {
+                const open = stack.pop();
+                if (open.matched) {
+                    results.push(source.slice(open.start, match.index));
+                }
+            }
+        }
+        return results;
+    }
+
+    function extractDirectTagBlocks(html, tagNames) {
+        const source = String(html || '');
+        const tagRegex = new RegExp('<(\\/)?(' + tagNames.join('|') + ')\\b[^>]*>', 'gi');
+        const blocks = [];
+        let depth = 0;
+        let contentStart = 0;
+        let tagName = '';
+        let match;
+        while ((match = tagRegex.exec(source)) !== null) {
+            const isClosing = Boolean(match[1]);
+            const current = match[2].toLowerCase();
+            if (!isClosing) {
+                if (depth === 0) {
+                    tagName = current;
+                    contentStart = match.index + match[0].length;
+                }
+                depth += 1;
+            } else if (depth > 0) {
+                depth -= 1;
+                if (depth === 0) {
+                    blocks.push({
+                        tag: tagName,
+                        inner: source.slice(contentStart, match.index)
+                    });
+                }
+            }
+        }
+        return blocks;
+    }
+
+    function stripHtmlText(raw) {
+        return decodeHtmlEntities(
+            String(raw == null ? '' : raw)
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<[^>]+>/g, ' ')
+        ).replace(/\s+/g, ' ').trim();
+    }
+
+    function buildOrdersFromTableRows(headerTexts, rows, orders) {
+        const findHeaderIndex = (regex) => headerTexts.findIndex((text) => regex.test(text));
+        const titleHeaderIdx = findHeaderIndex(/artikel|titel|produkt/i);
+        const priceHeaderIdx = findHeaderIndex(/preis|betrag|summe/i);
+        const dateHeaderIdx = findHeaderIndex(/datum|kaufdatum/i);
+
+        for (const cells of rows) {
+            const addrIdx = cells.findIndex((cell) => cell && cell.addrTitle);
+            if (addrIdx === -1) continue;
+            const addrCell = cells[addrIdx];
+            const addr = parsePortalAddress(addrCell.addrTitle, addrCell.addrDecoded ? { decoded: true } : undefined);
+            if (!addr) continue;
+
+            let item = '';
+            if (titleHeaderIdx >= 0 && titleHeaderIdx !== addrIdx && cells[titleHeaderIdx]) {
+                item = cells[titleHeaderIdx].text;
+            }
+            if (!item) {
+                let best = '';
+                for (let i = 0; i < cells.length; i++) {
+                    if (i === addrIdx) continue;
+                    const text = cells[i].text;
+                    if (text && /[A-Za-zÄÖÜäöüß]/.test(text) && text.length > best.length) {
+                        best = text;
+                    }
+                }
+                item = best;
+            }
+
+            let total = '';
+            if (priceHeaderIdx >= 0 && priceHeaderIdx !== addrIdx && cells[priceHeaderIdx]) {
+                total = cells[priceHeaderIdx].text;
+            }
+            if (!total) {
+                const priceCell = cells.find((cell, i) => i !== addrIdx && /(?:\d+[.,]\d{2}\s*(?:€|EUR)|(?:€|EUR)\s*\d+[.,]\d{2})/i.test(cell.text));
+                total = priceCell ? priceCell.text : '';
+            }
+
+            let createdDate = '';
+            if (dateHeaderIdx >= 0 && dateHeaderIdx !== addrIdx && cells[dateHeaderIdx]) {
+                createdDate = cells[dateHeaderIdx].text;
+            }
+            if (!createdDate) {
+                const dateCell = cells.find((cell, i) => i !== addrIdx && /\d{2}\.\d{2}\.\d{4}/.test(cell.text));
+                createdDate = dateCell ? dateCell.text : '';
+            }
+
+            orders.push({
+                orderId: '',
+                buyer: addr.buyer,
+                street: addr.street,
+                zip: addr.zip,
+                city: addr.city,
+                country: addr.country,
+                countryCode: addr.countryCode,
+                item,
+                total,
+                createdDate,
+                status: 'OPEN',
+                source: 'kns-portal'
+            });
+        }
+    }
+
+    /** Parst alle table.tblebaydata aus /portal/ebayimport (Browser + Node.js). */
+    function parsePortalEbayOrdersFromHtml(html) {
+        const source = String(html || '');
+        const orders = [];
+        if (typeof DOMParser !== 'undefined') {
+            const doc = new DOMParser().parseFromString(source, 'text/html');
+            doc.querySelectorAll('table.tblebaydata').forEach((table) => {
+                let headerTexts = [];
+                const dataRows = [];
+                const rows = Array.from(table.querySelectorAll('tr')).filter((row) => row.closest('table') === table);
+                rows.forEach((row) => {
+                    const rawCells = Array.from(row.children).filter((el) => {
+                        const tag = String(el.tagName || '').toUpperCase();
+                        return tag === 'TH' || tag === 'TD';
+                    });
+                    if (!rawCells.length) return;
+                    const hasTh = rawCells.some((el) => String(el.tagName || '').toUpperCase() === 'TH');
+                    const cells = rawCells.map((el) => {
+                        const span = el.querySelector('span[title*="::"]');
+                        return {
+                            text: String(el.textContent || '').replace(/\s+/g, ' ').trim(),
+                            addrTitle: span ? (span.getAttribute('title') || '') : '',
+                            addrDecoded: Boolean(span)
+                        };
+                    });
+                    if (isHeaderRow(cells, hasTh)) {
+                        if (!headerTexts.length) headerTexts = cells.map((cell) => cell.text);
+                        return;
+                    }
+                    if (cells.some((cell) => cell.addrTitle)) dataRows.push(cells);
+                });
+                buildOrdersFromTableRows(headerTexts, dataRows, orders);
+            });
+            return assignStableOrderIds(orders);
+        }
+
+        const tables = extractTablesByClass(source, 'tblebaydata');
+        for (const tableHtml of tables) {
+            let headerTexts = [];
+            const dataRows = [];
+            const rowBlocks = extractDirectTagBlocks(tableHtml, ['tr']);
+            for (const rowBlock of rowBlocks) {
+                const cellBlocks = extractDirectTagBlocks(rowBlock.inner, ['th', 'td']);
+                const rawCells = [];
+                let hasTh = false;
+                for (const cellBlock of cellBlocks) {
+                    if (cellBlock.tag === 'th') hasTh = true;
+                    const inner = cellBlock.inner;
+                    let addrTitle = '';
+                    let addrDecoded = false;
+                    const spanTags = inner.match(/<span\b[^>]*>/gi) || [];
+                    for (const spanTag of spanTags) {
+                        const title = decodeHtmlEntities(htmlAttr(spanTag, 'title'));
+                        if (title.includes('::')) {
+                            addrTitle = title;
+                            addrDecoded = true;
+                            break;
+                        }
+                    }
+                    rawCells.push({ text: stripHtmlText(inner), addrTitle, addrDecoded });
+                }
+                if (!rawCells.length) continue;
+                if (isHeaderRow(rawCells, hasTh)) {
+                    if (!headerTexts.length) headerTexts = rawCells.map((cell) => cell.text);
+                    continue;
+                }
+                if (rawCells.some((cell) => cell.addrTitle)) dataRows.push(rawCells);
+            }
+            buildOrdersFromTableRows(headerTexts, dataRows, orders);
+        }
+        return assignStableOrderIds(orders);
+    }
+
+    /** Baut den ASP.NET-POST-Body für #ContentPlaceHolder1_btnImport (inkl. LinkButton/__doPostBack). */
+    function buildEbayImportFormBody(html) {
+        const source = String(html || '').replace(/<!--[\s\S]*?-->/g, '');
+        const formMatches = source.match(/<form\b[^>]*>[\s\S]*?<\/form>/gi);
+        const scopes = formMatches && formMatches.length ? formMatches : [source];
+
+        for (const scope of scopes) {
+            const tags = scope.match(/<(?:input|button|a)\b[^>]*>/gi) || [];
+            const params = new URLSearchParams();
+            let importBtn = null;
+            let postBack = null;
+
+            for (const tag of tags) {
+                const name = htmlAttr(tag, 'name');
+                const id = htmlAttr(tag, 'id');
+                const isInput = /^<input\b/i.test(tag);
+                const isButton = /^<button\b/i.test(tag);
+                const isLink = /^<a\b/i.test(tag);
+                const type = htmlAttr(tag, 'type').toLowerCase();
+
+                if (isInput && name && type === 'hidden') {
+                    params.append(name, decodeHtmlEntities(htmlAttr(tag, 'value')));
+                    continue;
+                }
+
+                const matchesImport = id === 'ContentPlaceHolder1_btnImport'
+                    || /(?:^|[_$])btnImport$/i.test(id)
+                    || /btnImport$/i.test(name);
+
+                if ((isInput && type !== 'hidden') || isButton) {
+                    if (name && matchesImport) {
+                        importBtn = { name, value: decodeHtmlEntities(htmlAttr(tag, 'value')) };
+                    }
+                } else if (isLink && matchesImport) {
+                    const href = decodeHtmlEntities(htmlAttr(tag, 'href'));
+                    const pbMatch = href.match(/__doPostBack\s*\(\s*'([^']*)'\s*,\s*'([^']*)'\s*\)/i)
+                        || href.match(/__doPostBack\s*\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)/i);
+                    if (pbMatch) {
+                        postBack = { target: pbMatch[1], argument: pbMatch[2] };
+                    }
+                }
+            }
+
+            if (importBtn) {
+                params.set(importBtn.name, importBtn.value);
+                return params.toString();
+            }
+            if (postBack) {
+                params.set('__EVENTTARGET', postBack.target);
+                params.set('__EVENTARGUMENT', postBack.argument);
+                return params.toString();
+            }
+        }
+        return '';
     }
 
     /** Baut den POST-Body für das Login-Popup des Portals (ASP.NET-Formular). */
@@ -311,7 +713,15 @@
     async function portalFetch(path) {
         const response = await fetch(path, { credentials: 'same-origin' });
         const html = await response.text();
-        return { html, status: response.status, url: response.url || path, login: isLoginHtml(html) };
+        return { ok: response.ok, html, status: response.status, url: response.url || path, login: isLoginHtml(html) };
+    }
+
+    function hasPortalError(html) {
+        const source = String(html || '');
+        if (/<[^>]*id=["']ContentPlaceHolder1_lblError["'][^>]*>[\s\S]*?\S[\s\S]*?<\/[^>]+>/i.test(source)) {
+            return Boolean(parseLoginError(source));
+        }
+        return /class=["'][^"']*\blblError\b[^"']*["'][^>]*>\s*[^<\s]/i.test(source);
     }
 
     function bytesToBase64(bytes) {
@@ -630,16 +1040,6 @@
 
     // --- Aktionen für die nativen Screens ----------------------------------
 
-    async function actionEbayOpenOrders(payload) {
-        return await sendMessage({
-            type: 'SENDPILOT_EBAY_GET_OPEN_ORDERS',
-            options: {
-                days: (payload && payload.days) || 30,
-                limit: (payload && payload.limit) || 50
-            }
-        });
-    }
-
     async function actionSessionStatus() {
         const page = await portalFetch(LABELS_PATH);
         return { ok: true, loggedIn: !page.login };
@@ -671,21 +1071,13 @@
         return { ok: false, error: parseLoginError(html) || 'Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.' };
     }
 
-    async function actionLabelsList() {
-        const page = await portalFetch(LABELS_PATH);
-        if (page.login) return { ok: true, needsLogin: true, parcels: [] };
-
-        const rawParcels = parseParcelsFromHtml(page.html);
+    async function buildSalesResponse(labelsHtml, ebayHtml, extra) {
+        const orders = parsePortalEbayOrdersFromHtml(ebayHtml);
+        const rawParcels = parseParcelsFromHtml(labelsHtml);
         const reportedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_REPORTED' });
-        let reported = Array.isArray(reportedResp && reportedResp.reported) ? reportedResp.reported.slice() : [];
+        const reported = Array.isArray(reportedResp && reportedResp.reported) ? reportedResp.reported : [];
         const shippedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_SHIPPED' });
-        const shipped = Array.isArray(shippedResp && shippedResp.shipped) ? shippedResp.shipped.slice() : [];
-
-        // Order-Titel frisch holen (90 Tage); Fehler blockieren die Liste nicht.
-        const syncResp = await sendMessage({ type: 'SENDPILOT_EBAY_SYNC', options: { unfulfilledOnly: false, days: 90, limit: 100 } });
-        const syncError = syncResp && syncResp.ok === true ? '' : ((syncResp && syncResp.error) || '');
-        const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-        const orders = Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [];
+        const shipped = Array.isArray(shippedResp && shippedResp.shipped) ? shippedResp.shipped : [];
 
         const reportedMap = new Map();
         reported.forEach((entry) => {
@@ -694,60 +1086,37 @@
         });
         const shippedSet = new Set(shipped.map((nr) => normalizeTracking(nr)).filter(Boolean));
 
-        // Bereits an eBay gemeldete Zeilen erkennen (z. B. Meldung direkt auf ebay.de).
-        const reconcileCandidates = rawParcels.filter((parcel) => {
-            const key = normalizeTracking(parcel.trackingNumber);
-            if (reportedMap.has(key) || shippedSet.has(key)) return false;
-            const match = matchParcelToOrders(parcel, orders);
-            if (!match.order || !match.order.orderId || match.candidates.length > 1) return false;
-            return String(match.order.status || '').toUpperCase() === 'FULFILLED';
-        });
-        if (reconcileCandidates.length) {
-            try {
-                const orderIds = [...new Set(reconcileCandidates.map((parcel) => matchParcelToOrders(parcel, orders).order.orderId))];
-                const fulfillResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_ORDER_FULFILLMENTS', orderIds });
-                if (fulfillResp && fulfillResp.ok === true && Array.isArray(fulfillResp.fulfillments)) {
-                    const byTracking = new Map();
-                    fulfillResp.fulfillments.forEach((fulfillment) => {
-                        const key = normalizeTracking(fulfillment && fulfillment.trackingNumber);
-                        if (key) byTracking.set(key, fulfillment);
-                    });
-                    for (const parcel of reconcileCandidates) {
-                        const match = matchParcelToOrders(parcel, orders);
-                        const fulfillment = byTracking.get(normalizeTracking(parcel.trackingNumber));
-                        if (!fulfillment || fulfillment.orderId !== match.order.orderId) continue;
-                        const entry = {
-                            orderId: match.order.orderId,
-                            trackingNumber: parcel.trackingNumber,
-                            carrier: fulfillment.carrier || '',
-                            fulfillmentId: fulfillment.fulfillmentId || '',
-                            item: orderTitle(match.order),
-                            reportedAt: fulfillment.shippedDate || new Date().toISOString(),
-                            source: 'ebay-api'
-                        };
-                        await sendMessage({ type: 'SENDPILOT_EBAY_ADD_REPORTED', entry });
-                        reportedMap.set(normalizeTracking(parcel.trackingNumber), entry);
-                    }
-                }
-            } catch (error) {
-                // Abgleich ist nur Komfort.
-            }
-        }
-
         const parcels = rawParcels.map((parcel) => {
             const key = normalizeTracking(parcel.trackingNumber);
             const reportedEntry = reportedMap.get(key) || null;
             const isShipped = shippedSet.has(key);
             const nameMatch = matchParcelToOrders(parcel, orders);
-            const match = (reportedEntry || isShipped) ? { confidence: 'none', order: null } : nameMatch;
+            const isAmbiguous = nameMatch.confidence === 'ambiguous'
+                || (Array.isArray(nameMatch.candidates) && nameMatch.candidates.length > 1);
+            const resolvedOrder = isAmbiguous ? null : nameMatch.order;
+            const isLegacyReportedId = Boolean(reportedEntry && reportedEntry.orderId)
+                && !/^kns-/i.test(String(reportedEntry.orderId));
+
+            let orderId = '';
+            if (reportedEntry) {
+                if (isLegacyReportedId) {
+                    orderId = resolvedOrder ? resolvedOrder.orderId : (isAmbiguous ? '' : reportedEntry.orderId);
+                } else {
+                    orderId = reportedEntry.orderId || (resolvedOrder ? resolvedOrder.orderId : '');
+                }
+            } else if (resolvedOrder) {
+                orderId = resolvedOrder.orderId;
+            }
+
             const article = (reportedEntry && reportedEntry.item)
-                || (match.order ? orderTitle(match.order) : '')
-                || (nameMatch.order ? orderTitle(nameMatch.order) : '');
-            const pdfTitle = (match.order ? formatOrderPdfTitle(match.order) : '')
-                || (nameMatch.order ? formatOrderPdfTitle(nameMatch.order) : '')
-                || article;
+                || (resolvedOrder ? orderTitle(resolvedOrder) : '');
+            const pdfTitle = (resolvedOrder ? formatOrderPdfTitle(resolvedOrder) : '') || article;
             const status = reportedEntry ? 'reported' : (isShipped ? 'shipped' : 'open');
-            return {
+            const confidence = reportedEntry
+                ? 'reported'
+                : (isAmbiguous ? 'ambiguous' : (isShipped ? 'none' : nameMatch.confidence));
+
+            const item = {
                 dataid: parcel.dataid,
                 trackingNumber: parcel.trackingNumber,
                 date: parcel.date,
@@ -757,90 +1126,93 @@
                 status,
                 article,
                 pdfTitle,
-                orderId: (reportedEntry && reportedEntry.orderId) || (match.order && match.order.orderId)
-                    || (nameMatch.order && nameMatch.order.orderId) || '',
+                orderId,
                 carrier: detectCarrierFromTracking(parcel.trackingNumber) || (reportedEntry && reportedEntry.carrier) || '',
-                confidence: reportedEntry ? 'reported' : match.confidence,
+                confidence,
                 reportedAt: reportedEntry ? (reportedEntry.reportedAt || 0) : 0
             };
+            if (reportedEntry && reportedEntry.orderId) {
+                item.reportedOrderId = reportedEntry.orderId;
+            }
+            if (isAmbiguous && !resolvedOrder) {
+                item.ambiguousCount = nameMatch.candidates.length;
+            }
+            return item;
         });
 
-        return { ok: true, needsLogin: false, parcels, syncError };
-    }
-
-    /** Eine Liste: eBay-Verkäufe (90 Tage) und Portal-Paketscheine zusammen. */
-    async function actionSalesList() {
-        const labels = await actionLabelsList();
-        if (labels.needsLogin) {
-            const syncResp = await sendMessage({
-                type: 'SENDPILOT_EBAY_SYNC',
-                options: { unfulfilledOnly: false, days: 90, limit: 100 }
-            });
-            const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-            return {
-                ok: true,
-                orders: Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [],
-                parcels: [],
-                needsLogin: true,
-                ebayError: syncResp && syncResp.ok === true ? '' : String((syncResp && syncResp.error) || '')
-            };
-        }
-        const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-        return {
+        return Object.assign({
             ok: true,
-            orders: Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [],
-            parcels: Array.isArray(labels.parcels) ? labels.parcels : [],
             needsLogin: false,
-            ebayError: labels.syncError || ''
-        };
+            orders,
+            parcels,
+            canImport: Boolean(buildEbayImportFormBody(ebayHtml))
+        }, extra || {});
     }
 
-    async function actionLabelCandidates(payload) {
-        const cachedResp = await sendMessage({ type: 'SENDPILOT_EBAY_GET_CACHED_ORDERS' });
-        const orders = Array.isArray(cachedResp && cachedResp.orders) ? cachedResp.orders : [];
-        const match = matchParcelToOrders({ recipient: payload && payload.recipient }, orders);
-        const candidates = (match.candidates || [])
-            .filter((order) => order && order.orderId)
-            .map((order) => ({
-                orderId: order.orderId,
-                item: orderTitle(order),
-                buyer: order.buyer || '',
-                createdDate: order.createdDate || '',
-                status: order.status || '',
-                total: order.total || '',
-                confidence: match.confidence
-            }));
-        return { ok: true, confidence: match.confidence, candidates };
-    }
-
-    async function actionLabelReport(payload) {
-        const orderId = String((payload && payload.orderId) || '').trim();
-        const trackingNumber = String((payload && payload.trackingNumber) || '').trim();
-        const shippingCarrierCode = String((payload && payload.shippingCarrierCode) || '').trim();
-        const pdfDataId = String((payload && payload.pdfDataId) || '').trim();
-        const item = String((payload && payload.item) || '').trim();
-        if (!orderId || !trackingNumber || !shippingCarrierCode) {
-            return { ok: false, error: 'Bestellung, Sendungsnummer und Versanddienst sind Pflicht.' };
+    async function fetchSalesData() {
+        const [labelsPage, ebayPage] = await Promise.all([
+            portalFetch(LABELS_PATH),
+            portalFetch(EBAY_IMPORT_PATH)
+        ]);
+        if (!labelsPage.ok) {
+            return { ok: false, error: 'Klick-n-Schick antwortete mit HTTP ' + labelsPage.status + '.' };
         }
-        const response = await sendMessage({
-            type: 'SENDPILOT_EBAY_CREATE_FULFILLMENT',
-            orderId, trackingNumber, shippingCarrierCode, pdfDataId, item
-        });
-        if (response && response.ok) {
-            await sendMessage({
-                type: 'SENDPILOT_EBAY_ADD_REPORTED',
-                entry: {
-                    orderId: response.orderId || orderId,
-                    trackingNumber,
-                    carrier: response.carrier || shippingCarrierCode,
-                    fulfillmentId: response.fulfillmentId || '',
-                    pdfDataId,
-                    item: response.item || item,
-                    reportedAt: response.reportedAt || new Date().toISOString()
-                }
+        if (!ebayPage.ok) {
+            return { ok: false, error: 'Klick-n-Schick antwortete mit HTTP ' + ebayPage.status + '.' };
+        }
+        if (labelsPage.login || ebayPage.login) {
+            return { ok: true, needsLogin: true, orders: [], parcels: [], canImport: false };
+        }
+        return await buildSalesResponse(labelsPage.html, ebayPage.html);
+    }
+
+    async function actionLabelsList() {
+        return await fetchSalesData();
+    }
+
+    /** Eine Liste: Portal-Verkäufe (/portal/ebayimport) und Paketscheine zusammen. */
+    async function actionSalesList() {
+        return await fetchSalesData();
+    }
+
+    /** Löst den eBay-Import auf Klick-n-Schick aus und lädt danach Verkäufe + Paketscheine. */
+    async function actionSalesImport() {
+        const ebayPage = await portalFetch(EBAY_IMPORT_PATH);
+        if (!ebayPage.ok) {
+            return { ok: false, error: 'Klick-n-Schick antwortete mit HTTP ' + ebayPage.status + '.' };
+        }
+        if (ebayPage.login) {
+            return { ok: true, needsLogin: true, imported: false, orders: [], parcels: [], canImport: false };
+        }
+        const body = buildEbayImportFormBody(ebayPage.html);
+        let finalEbayHtml = ebayPage.html;
+        let imported = false;
+        if (body) {
+            const response = await fetch(EBAY_IMPORT_PATH, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body
             });
+            if (!response.ok) {
+                return { ok: false, error: 'Klick-n-Schick antwortete mit HTTP ' + response.status + '.' };
+            }
+            finalEbayHtml = await response.text();
+            if (isLoginHtml(finalEbayHtml)) {
+                return { ok: true, needsLogin: true, imported: false, orders: [], parcels: [], canImport: false };
+            }
+            if (!hasPortalError(finalEbayHtml)) {
+                imported = true;
+            }
         }
-        return response || { ok: false, error: 'Keine Antwort von SendPilot.' };
+        const labelsPage = await portalFetch(LABELS_PATH);
+        if (!labelsPage.ok) {
+            return { ok: false, error: 'Klick-n-Schick antwortete mit HTTP ' + labelsPage.status + '.' };
+        }
+        if (labelsPage.login) {
+            return { ok: true, needsLogin: true, imported: false, orders: [], parcels: [], canImport: false };
+        }
+        return await buildSalesResponse(labelsPage.html, finalEbayHtml, { imported });
     }
 
     async function actionLabelSetShipped(payload) {
@@ -1066,11 +1438,9 @@
     const actions = {
         'session.status': actionSessionStatus,
         'session.login': actionSessionLogin,
-        'ebay.openOrders': actionEbayOpenOrders,
         'labels.list': actionLabelsList,
         'sales.list': actionSalesList,
-        'labels.candidates': actionLabelCandidates,
-        'labels.report': actionLabelReport,
+        'sales.import': actionSalesImport,
         'labels.setShipped': actionLabelSetShipped,
         'labels.pdf': actionLabelPdf,
         'labels.pdfAll': actionLabelsPdfAll,
@@ -1098,14 +1468,16 @@
     }
 
     if (isBrowser) {
-        window.SPApp = { dispatch, actions, PORTAL, PORTAL_URL, LABELS_PATH };
+        window.SPApp = { dispatch, actions, PORTAL, PORTAL_URL, LABELS_PATH, EBAY_IMPORT_PATH };
     }
 
     const exported = {
-        PORTAL, PORTAL_URL, LABELS_PATH,
+        PORTAL, PORTAL_URL, LABELS_PATH, EBAY_IMPORT_PATH,
         normalizeTracking, detectCarrierFromTracking, getTrackingUrl,
         normalizeRecipientName, isFuzzyNameMatch, matchParcelToOrders,
-        countryName, normalizeText, orderTitle, formatOrderPdfTitle, isLoginHtml, parseParcelsFromHtml,
+        countryName, normalizeText, decodeHtmlEntities, orderTitle, formatOrderPdfTitle, isLoginHtml, parseParcelsFromHtml,
+        parseZipCity, parsePortalAddress, parsePortalEbayOrdersFromHtml, buildEbayImportFormBody,
+        buildSalesResponse, fnv1aHex,
         resolvePdfUrl, bytesToBase64, sanitizePdfText, wrapPdfText,
         extractLegoSetNumber, formatPdfMarginTitle, processLabelPdf,
         buildLoginFormBody, parseLoginError, actions, dispatch
