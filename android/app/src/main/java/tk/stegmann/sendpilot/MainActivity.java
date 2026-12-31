@@ -415,38 +415,142 @@ public final class MainActivity extends ComponentActivity {
 
     // --- Script- & CSS-Injektion --------------------------------------------
 
-    private String mobilePrepareScript(boolean wrapTables) {
+    private String mobilePrepareScript(boolean enhanceDom) {
+        String cssLiteral = JSONObject.quote(loadMobileCss());
         StringBuilder js = new StringBuilder();
         js.append("(function(){try{")
-            .append("var h=document.head||document.getElementsByTagName('head')[0];if(!h)return false;")
-            .append("var m=document.querySelector('meta[name=viewport]');")
-            .append("if(!m){m=document.createElement('meta');m.name='viewport';")
+            .append("var css=").append(cssLiteral).append(";")
+            .append("var applyStyle=function(doc){try{if(!doc)return false;")
+            .append("var h=doc.head||doc.getElementsByTagName('head')[0];if(!h)return false;")
+            .append("var m=doc.querySelector('meta[name=viewport]');")
+            .append("if(!m){m=doc.createElement('meta');m.name='viewport';")
             .append("m.content='width=device-width, initial-scale=1';h.appendChild(m);}")
-            .append("if(!document.getElementById('sp-mobile-style')){")
-            .append("var s=document.createElement('style');s.id='sp-mobile-style';s.textContent=")
-            .append(JSONObject.quote(loadMobileCss())).append(";h.appendChild(s);}");
-        if (wrapTables) {
-            js.append("var ts=document.querySelectorAll('table');")
-                .append("for(var i=0;i<ts.length;i++){var t=ts[i],p=t.parentNode;if(!p)continue;")
-                .append("if(t.classList&&t.classList.contains('tablecontent'))continue;")
-                .append("if(t.closest&&t.closest('.sp-table-wrap'))continue;")
-                .append("var anc=p;var nested=false;")
+            .append("var s=doc.getElementById('sp-mobile-style');")
+            .append("if(!s){s=doc.createElement('style');s.id='sp-mobile-style';s.textContent=css;h.appendChild(s);}")
+            .append("else{if(s.textContent!==css)s.textContent=css;if(h.lastElementChild!==s)h.appendChild(s);}")
+            .append("return true;}catch(e){return false;}};")
+            .append("if(!applyStyle(document))return false;");
+        if (enhanceDom) {
+            // 1. Meine Paketscheine: Tabelle und Spalten semantisch markieren (ohne meinerechnungen)
+            js.append("var markPdfTables=function(){")
+                .append("if((location.pathname||'').toLowerCase().indexOf('meinerechnungen')!==-1)return;")
+                .append("var links=document.querySelectorAll('a.openpdf[dataid]');")
+                .append("for(var i=0;i<links.length;i++){var lnk=links[i];")
+                .append("if(lnk.closest&&lnk.closest('#ContentPlaceHolder1_divRechnungenResult'))continue;")
+                .append("var tbl=lnk.closest&&lnk.closest('table');")
+                .append("if(tbl&&!tbl.classList.contains('sp-kns-pdf-table')){tbl.classList.add('sp-kns-pdf-table');}")
+                .append("var actionCell=lnk.closest&&lnk.closest('td');")
+                .append("var tr=lnk.closest&&lnk.closest('tr');")
+                .append("if(tr&&tr.dataset.spColsMarked!=='1'){")
+                .append("var tds=[];for(var c=0;c<tr.children.length;c++){var ch=tr.children[c];")
+                .append("if(ch.tagName!=='TD'||ch===actionCell)continue;")
+                .append("if(ch.classList&&(ch.classList.contains('sp-ebay-article-cell')||ch.classList.contains('sp-ebay-status-cell')||ch.classList.contains('sp-kns-pdf-cell')))continue;")
+                .append("tds.push(ch);}")
+                .append("if(tds.length>=5){")
+                .append("tr.dataset.spColsMarked='1';")
+                .append("tds[0].classList.add('sp-col-tracking');")
+                .append("tds[1].classList.add('sp-col-date');")
+                .append("tds[2].classList.add('sp-col-sender');")
+                .append("tds[3].classList.add('sp-col-recipient');")
+                .append("tds[4].classList.add('sp-col-weight');")
+                .append("}}}};")
+                .append("markPdfTables();")
+                // 2. Same-origin Popup-Iframes (addpackstueck.aspx, Login, Adressbuch) stylen
+                .append("var styleIframe=function(frame){try{if(!frame)return;")
+                .append("var fsrc=String(frame.getAttribute('src')||'').toLowerCase();")
+                .append("if(fsrc.indexOf('blob:')===0||fsrc.indexOf('data:')===0||fsrc.indexOf('about:')===0)return;")
+                .append("if(frame.dataset.spMobileHooked!=='1'){frame.dataset.spMobileHooked='1';")
+                .append("frame.addEventListener('load',function(){try{applyStyle(frame.contentDocument);}catch(e){}});}")
+                .append("applyStyle(frame.contentDocument);}catch(e){}};")
+                .append("var iframes=document.querySelectorAll('iframe');")
+                .append("for(var f=0;f<iframes.length;f++){styleIframe(iframes[f]);}")
+                // 3. Paketschein: Absender & Empfänger vertikal stapeln (Live-Nodes verschieben, nichts klonen)
+                .append("var stackAddressTable=function(){")
+                .append("var abs=document.getElementById('ContentPlaceHolder1_txtName_Absender');")
+                .append("var emp=document.getElementById('ContentPlaceHolder1_txtName_Empfaenger');")
+                .append("if(!abs||!emp)return;")
+                .append("var t=abs.closest&&abs.closest('table.tabledata5');")
+                .append("if(!t||t!==(emp.closest&&emp.closest('table.tabledata5'))||t.dataset.spStacked==='1')return;")
+                .append("t.dataset.spStacked='1';")
+                .append("var mkCard=function(){var card=document.createElement('div');card.className='sp-addr-card';")
+                .append("var head=document.createElement('div');head.className='sp-addr-card-head';card.appendChild(head);")
+                .append("var body=document.createElement('div');body.className='sp-addr-card-body';card.appendChild(body);")
+                .append("return{card:card,head:head,body:body};};")
+                .append("var leftCard=mkCard(),rightCard=mkCard(),extraNodes=[];")
+                .append("var moveChildren=function(from,to){while(from&&from.firstChild){to.appendChild(from.firstChild);}};")
+                .append("var hasContent=function(el){return el&&(el.children.length>0||(el.textContent||'').trim().length>0);};")
+                .append("var rows=t.rows||[];")
+                .append("for(var ri=0;ri<rows.length;ri++){var row=rows[ri];var cells=row.cells;if(!cells||!cells.length)continue;")
+                .append("if(cells.length===3&&cells[0].colSpan===2&&cells[2].colSpan===2){")
+                .append("var lh=cells[0].querySelectorAll('h1,a.icoAB'),rh=cells[2].querySelectorAll('h1,a.icoAB');")
+                .append("for(var li0=0;li0<lh.length;li0++)leftCard.head.appendChild(lh[li0]);")
+                .append("for(var ri0=0;ri0<rh.length;ri0++)rightCard.head.appendChild(rh[ri0]);")
+                .append("if(hasContent(cells[1])){var cMid=document.createElement('div');moveChildren(cells[1],cMid);extraNodes.push(cMid);}")
+                .append("continue;}")
+                .append("if(cells.length>=5){")
+                .append("if(hasContent(cells[0])||hasContent(cells[1])){")
+                .append("var lf=document.createElement('div');lf.className='sp-addr-field';")
+                .append("if(hasContent(cells[0])){var ll=document.createElement('div');ll.className='sp-addr-label';moveChildren(cells[0],ll);lf.appendChild(ll);}")
+                .append("var li=document.createElement('div');li.className='sp-addr-input';moveChildren(cells[1],li);lf.appendChild(li);")
+                .append("leftCard.body.appendChild(lf);}")
+                .append("if(hasContent(cells[2])){var sep=document.createElement('div');moveChildren(cells[2],sep);extraNodes.push(sep);}")
+                .append("if(hasContent(cells[3])||hasContent(cells[4])){")
+                .append("var rf=document.createElement('div');rf.className='sp-addr-field';")
+                .append("if(hasContent(cells[3])){var rl=document.createElement('div');rl.className='sp-addr-label';moveChildren(cells[3],rl);rf.appendChild(rl);}")
+                .append("var ri2=document.createElement('div');ri2.className='sp-addr-input';moveChildren(cells[4],ri2);rf.appendChild(ri2);")
+                .append("rightCard.body.appendChild(rf);}continue;}")
+                .append("for(var ec=0;ec<cells.length;ec++){if(hasContent(cells[ec])){var ex=document.createElement('div');moveChildren(cells[ec],ex);extraNodes.push(ex);}}}")
+                .append("var stack=document.createElement('div');stack.className='sp-addr-stack';")
+                .append("stack.appendChild(leftCard.card);stack.appendChild(rightCard.card);")
+                .append("if(extraNodes.length){var extraWrap=document.createElement('div');extraWrap.className='sp-addr-extra';")
+                .append("for(var exi=0;exi<extraNodes.length;exi++)extraWrap.appendChild(extraNodes[exi]);")
+                .append("stack.appendChild(extraWrap);}")
+                .append("t.parentNode.insertBefore(stack,t);t.style.display='none';};")
+                .append("stackAddressTable();")
+                // Observer auch für ASP.NET UpdatePanel-Teilpostbacks & dynamische Iframes
+                .append("var reEnhanceTimer=null;")
+                .append("var scheduleReEnhance=function(){if(reEnhanceTimer)return;reEnhanceTimer=setTimeout(function(){reEnhanceTimer=null;markPdfTables();stackAddressTable();applyStyle(document);},120);};")
+                .append("if(!window.__spIframeObserver&&document.body&&typeof MutationObserver!=='undefined'){")
+                .append("window.__spIframeObserver=new MutationObserver(function(muts){var changed=false;")
+                .append("for(var mi=0;mi<muts.length;mi++){var added=muts[mi].addedNodes;if(!added)continue;")
+                .append("for(var ni=0;ni<added.length;ni++){var n=added[ni];if(!n||n.nodeType!==1)continue;changed=true;")
+                .append("if(n.tagName==='IFRAME'){styleIframe(n);}else if(n.querySelectorAll){")
+                .append("var sub=n.querySelectorAll('iframe');for(var si=0;si<sub.length;si++){styleIframe(sub[si]);}}}}")
+                .append("if(changed)scheduleReEnhance();});")
+                .append("window.__spIframeObserver.observe(document.body,{childList:true,subtree:true});}")
+                .append("if(window.Sys&&Sys.WebForms&&Sys.WebForms.PageRequestManager&&!window.__spPrmHooked){")
+                .append("window.__spPrmHooked=true;Sys.WebForms.PageRequestManager.getInstance().add_endRequest(scheduleReEnhance);}")
+                // 4. Smartes .sp-table-wrap nur für Fallback-Tabellen ohne Karten-Layout
+                .append("var skipWrap=function(el){if(!el||!el.classList)return false;")
+                .append("var cls=el.classList;")
+                .append("return cls.contains('tablecontent')||cls.contains('tblebaydata')||cls.contains('sp-kns-pdf-table')||cls.contains('listheader')||cls.contains('calc_body')||cls.contains('tabledata5');};")
+                .append("var ts=document.querySelectorAll('table');")
+                .append("for(var ti=0;ti<ts.length;ti++){var tb=ts[ti],p=tb.parentNode;if(!p)continue;")
+                .append("if(skipWrap(tb))continue;")
+                .append("if(tb.closest&&tb.closest('.sp-table-wrap'))continue;")
+                .append("var anc=p,nested=false;")
                 .append("while(anc&&anc!==document.body){if(anc.tagName==='TABLE'&&!(anc.classList&&anc.classList.contains('tablecontent'))){nested=true;break;}anc=anc.parentNode;}")
                 .append("if(nested)continue;")
                 .append("var w=document.createElement('div');w.className='sp-table-wrap';")
-                .append("var next=t.nextElementSibling;")
-                .append("var isHeader=t.classList&&t.classList.contains('listheader')&&next&&next.tagName==='TABLE';")
-                .append("p.insertBefore(w,t);w.appendChild(t);if(isHeader)w.appendChild(next);}")
+                .append("p.insertBefore(w,tb);w.appendChild(tb);}")
                 .append("var mark=function(){var ws=document.querySelectorAll('.sp-table-wrap');")
                 .append("for(var j=0;j<ws.length;j++){var e=ws[j];")
                 .append("if(e.scrollWidth>e.clientWidth+4)e.classList.add('sp-scrollable');")
                 .append("else e.classList.remove('sp-scrollable');}};")
                 .append("mark();setTimeout(mark,350);")
+                // Sicherstellen, dass #sp-mobile-style nach asynchronen Extension-Styles zuletzt steht
+                .append("setTimeout(function(){applyStyle(document);},400);")
                 .append("if(!window.__spMobileResize){window.__spMobileResize=true;")
                 .append("window.addEventListener('resize',mark);}");
         }
         js.append("return true;}catch(e){return false;}})()");
         return js.toString();
+    }
+
+    private String raiseMobileStyleScript() {
+        return "(function(){try{var s=document.getElementById('sp-mobile-style');"
+            + "var h=document.head||document.getElementsByTagName('head')[0];"
+            + "if(s&&h&&h.lastElementChild!==s)h.appendChild(s);}catch(e){}})()";
     }
 
     private void injectPageScripts(WebView view, String url, int gen) {
@@ -459,21 +563,25 @@ public final class MainActivity extends ComponentActivity {
         String bridge = loadBridgeScript();
         String klick = loadKlickScript();
         String pdfLib = withPdfLib ? loadPdfLibScript() : "";
-        if (bridge.isEmpty() || klick.isEmpty()) return;
 
-        String klickGuard = "if(!window.__knsPowerToolsLoaded){" + klick + "}";
         view.evaluateJavascript(mobilePrepareScript(true), unused -> {
-            if (!isInjectionValid(view, gen)) return;
+            if (!isInjectionValid(view, gen) || bridge.isEmpty() || klick.isEmpty()) return;
+            String klickGuard = "if(!window.__knsPowerToolsLoaded){" + klick + "}";
+            String raiseStyle = raiseMobileStyleScript();
             view.evaluateJavascript(bridge, unused2 -> {
                 if (!isInjectionValid(view, gen)) return;
+                Runnable runKlick = () -> view.evaluateJavascript(klickGuard, unused4 -> {
+                    if (!isInjectionValid(view, gen)) return;
+                    view.evaluateJavascript(raiseStyle, null);
+                });
                 if (withPdfLib && !pdfLib.isEmpty()) {
                     String pdfGuard = "if(!window.PDFLib){" + pdfLib + "}";
                     view.evaluateJavascript(pdfGuard, unused3 -> {
                         if (!isInjectionValid(view, gen)) return;
-                        view.evaluateJavascript(klickGuard, null);
+                        runKlick.run();
                     });
                 } else {
-                    view.evaluateJavascript(klickGuard, null);
+                    runKlick.run();
                 }
             });
         });
