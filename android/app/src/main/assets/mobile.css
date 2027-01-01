@@ -72,7 +72,7 @@ div.btnSocial,
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 !important;
-    padding: 6px 10px 16px !important;
+    padding: 4px 12px 16px !important;
     background: transparent !important;
 }
 
@@ -89,7 +89,8 @@ div.btnSocial,
 
 .header {
     height: auto !important;
-    padding: 2px 0 4px !important;
+    padding: 0 !important;
+    margin: 0 !important;
     border-bottom: 0 !important;
 }
 
@@ -102,8 +103,12 @@ div.div_userdata {
     gap: 2px 12px !important;
     width: auto !important;
     margin: 0 !important;
-    padding: 4px 2px !important;
+    padding: 2px 2px 6px !important;
     font-size: 12px !important;
+}
+
+div.div_userdata:empty {
+    display: none !important;
 }
 
 a.a_curuser,
@@ -111,14 +116,15 @@ a.a_basket {
     float: none !important;
     min-width: 0 !important;
     max-width: 100% !important;
-    padding-top: 4px !important;
-    padding-bottom: 4px !important;
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
     font-size: 12px !important;
     background-position: left center !important;
 }
 
 .content {
     min-height: 0 !important;
+    padding-top: 0 !important;
     padding-bottom: 14px !important;
 }
 
@@ -158,10 +164,30 @@ table.tablecontent > tr > td.left:not(.yellow):not(.blue) {
 div.divgreyblock,
 div.divgreyblock_ks {
     padding: 12px !important;
-    margin-top: 10px !important;
+    margin-top: 8px !important;
     border-radius: 12px !important;
     border: 1px solid #e2e8f0 !important;
     background: #ffffff !important;
+}
+
+/* Doppelte Karten-Rahmen vermeiden, wenn der Inhalt bereits aus Einzelkarten besteht. */
+div.divgreyblock:has(table.sp-kns-pdf-table),
+div.divgreyblock:has(table.tblebaydata),
+div.divgreyblock:has(.sp-addr-stack) {
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin-top: 4px !important;
+    box-shadow: none !important;
+}
+
+div.divgreyblock:has(.sp-addr-stack) > h1,
+div.divgreyblock:has(.sp-addr-stack) > p,
+div.divgreyblock:has(table.tblebaydata) > h1,
+div.divgreyblock:has(table.sp-kns-pdf-table) > h1 {
+    padding-left: 2px !important;
+    padding-right: 2px !important;
 }
 
 h1.h1headerNoNargin,
@@ -343,13 +369,18 @@ table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) 
 }
 
 /* Bezeichnung / Artikel */
-table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(2) {
-    order: 1 !important;
-    flex: 1 1 100% !important;
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(2),
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(2) span {
     font-size: 15px !important;
     font-weight: 700 !important;
     color: #0f172a !important;
     line-height: 1.35 !important;
+    overflow-wrap: anywhere !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(2) {
+    order: 1 !important;
+    flex: 1 1 100% !important;
 }
 
 /* Käufer + Kopier-Button */
@@ -361,38 +392,65 @@ table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) 
     flex-wrap: wrap !important;
     gap: 6px !important;
     font-size: 13.5px !important;
+    font-weight: 500 !important;
+    color: #334155 !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(1) span {
+    font-size: 13.5px !important;
+    font-weight: 500 !important;
     color: #334155 !important;
 }
 
 table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(1) button {
-    min-height: 28px !important;
+    min-height: 26px !important;
     height: auto !important;
     width: auto !important;
-    padding: 3px 8px !important;
-    font-size: 13px !important;
+    padding: 2px 7px !important;
+    font-size: 12px !important;
     line-height: 1.2 !important;
     margin-left: 0 !important;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
     border-radius: 6px !important;
     flex: 0 0 auto !important;
 }
 
 /* Importiert / Bezahlt */
 table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(3),
-table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(4) {
-    order: 3 !important;
-    flex: 0 1 auto !important;
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(4),
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(3) span,
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(4) span {
     font-size: 12px !important;
     color: #64748b !important;
 }
 
-/* Aktionen (Bearbeiten + Paket hinzufügen) */
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(3),
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(4) {
+    order: 3 !important;
+    flex: 0 1 auto !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(3).sp-has-text::before {
+    content: "Import: ";
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:nth-child(4).sp-has-text::before {
+    content: "Bezahlt: ";
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+/* Aktionen (Bearbeiten links, + Paket rechts) */
 table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:last-child {
     order: 4 !important;
     flex: 1 1 100% !important;
     display: flex !important;
     justify-content: flex-end !important;
     align-items: center !important;
-    gap: 10px !important;
+    gap: 8px !important;
     padding-top: 8px !important;
     margin-top: 2px !important;
     border-top: 1px solid #f1f5f9 !important;
@@ -411,18 +469,28 @@ table.tblebaydata a.pakadd {
     text-decoration: none !important;
 }
 
-table.tblebaydata a.pakadd {
-    background-color: #1e40af !important;
-    color: #ffffff !important;
-    font-size: 20px !important;
-    font-weight: 700 !important;
-    padding: 0 12px !important;
+table.tblebaydata a.ebayedit {
+    order: 1 !important;
+    background-color: #f8fafc !important;
+    border: 1px solid #cbd5e1 !important;
+    padding: 6px 10px !important;
 }
 
-table.tblebaydata a.ebayedit {
-    background-color: #f1f5f9 !important;
-    border: 1px solid #cbd5e1 !important;
-    padding: 6px !important;
+table.tblebaydata a.pakadd {
+    order: 2 !important;
+    background-color: #1e40af !important;
+    color: #ffffff !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    padding: 0 14px !important;
+}
+
+table.tblebaydata a.pakadd::after {
+    content: "Paket";
+    font-size: 13.5px;
+    font-weight: 600;
+    margin-left: 4px;
+    color: #ffffff;
 }
 
 /* Zugeordnete Paket-Unterzeilen */
@@ -462,10 +530,11 @@ div.methodesitem_sel {
 }
 
 .sp-addr-card {
-    background: #f8fafc;
+    background: #ffffff;
     border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    padding: 12px;
+    border-radius: 12px;
+    padding: 14px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .sp-addr-card-head {
@@ -547,12 +616,14 @@ html body table.sp-kns-pdf-header {
 html body #sp-ebay-batch-bar {
     display: flex !important;
     flex-wrap: wrap !important;
+    align-items: stretch !important;
     gap: 8px !important;
-    padding: 10px !important;
-    margin: 0 0 12px 0 !important;
-    border-radius: 12px !important;
-    background: #ffffff !important;
-    border: 1px solid #e2e8f0 !important;
+    padding: 0 !important;
+    margin: 2px 0 12px 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
 }
 
 html body #sp-ebay-batch-bar .sp-ebay-batch-info,
@@ -562,23 +633,56 @@ html body .sp-ebay-row-btn {
     display: none !important;
 }
 
-html body #sp-ebay-batch-bar #sp-ebay-batch-ship,
-html body #sp-ebay-batch-bar #sp-ebay-batch-titles,
 html body #sp-ebay-batch-bar #sp-ebay-batch-download {
+    order: 1 !important;
+    flex: 1 1 100% !important;
+    min-width: 0 !important;
+    min-height: 44px !important;
+    height: auto !important;
+    padding: 10px 14px !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    line-height: 1.25 !important;
+    white-space: normal !important;
+    text-align: center !important;
+    background: #1e40af !important;
+    color: #ffffff !important;
+    border: 0 !important;
+    border-radius: 10px !important;
+    box-shadow: 0 1px 2px rgba(30, 64, 175, 0.2) !important;
+}
+
+html body #sp-ebay-batch-bar #sp-ebay-batch-ship,
+html body #sp-ebay-batch-bar #sp-ebay-batch-titles {
+    order: 2 !important;
     flex: 1 1 calc(50% - 4px) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
     min-width: 0 !important;
     min-height: 42px !important;
     height: auto !important;
     padding: 8px 10px !important;
-    font-size: 13px !important;
+    font-size: 12.5px !important;
+    font-weight: 500 !important;
     line-height: 1.25 !important;
     white-space: normal !important;
     text-align: center !important;
-    border-radius: 8px !important;
+    background: #ffffff !important;
+    color: #334155 !important;
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 10px !important;
 }
 
-html body #sp-ebay-batch-bar #sp-ebay-batch-download {
-    flex: 1 1 100% !important;
+html body #sp-ebay-batch-bar #sp-ebay-batch-download:disabled,
+html body #sp-ebay-batch-bar #sp-ebay-batch-ship:disabled,
+html body #sp-ebay-batch-bar #sp-ebay-batch-titles:disabled {
+    background: #e2e8f0 !important;
+    color: #94a3b8 !important;
+    border-color: #e2e8f0 !important;
+    box-shadow: none !important;
+    opacity: 0.75 !important;
+    cursor: default !important;
 }
 
 html body table.sp-kns-pdf-table,
@@ -635,29 +739,63 @@ html body table.sp-kns-pdf-table td.tdoverflow span {
     margin: 0 !important;
 }
 
-/* Empfänger (Kartenkopf) */
+/* Empfänger (Kartenkopf links) + Status-Badge (Kartenkopf rechts) */
 html body table.sp-kns-pdf-table tr > td.sp-col-recipient {
     order: 1 !important;
-    flex: 1 1 100% !important;
-    font-size: 15px !important;
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+    font-size: 15.5px !important;
     font-weight: 700 !important;
     color: #0f172a !important;
     line-height: 1.3 !important;
+    overflow-wrap: anywhere !important;
 }
 
 html body table.sp-kns-pdf-table tr > td.sp-col-recipient * {
-    font-size: 15px !important;
+    font-size: 15.5px !important;
     font-weight: 700 !important;
     color: #0f172a !important;
+}
+
+html body table.sp-kns-pdf-table tr > td.sp-ebay-status-cell {
+    order: 2 !important;
+    flex: 0 0 auto !important;
+    margin-left: auto !important;
+}
+
+html body table.sp-kns-pdf-table td.sp-ebay-status-cell .sp-ebay-status-open {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 3px 9px !important;
+    border-radius: 999px !important;
+    background: #fef3c7 !important;
+    color: #92400e !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
+}
+
+html body table.sp-kns-pdf-table td.sp-ebay-status-cell .sp-ebay-shipped-badge,
+html body table.sp-kns-pdf-table td.sp-ebay-status-cell .sp-ebay-reported-badge {
+    margin-left: 0 !important;
+    padding: 3px 9px !important;
+    border-radius: 999px !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
 }
 
 /* Artikel (eBay) */
 html body table.sp-kns-pdf-table tr > td.sp-ebay-article-cell {
-    order: 2 !important;
+    order: 3 !important;
     flex: 1 1 100% !important;
     font-size: 13px !important;
     color: #334155 !important;
     line-height: 1.35 !important;
+}
+
+html body table.sp-kns-pdf-table tr > td.sp-ebay-article-cell:empty {
+    display: none !important;
 }
 
 html body table.sp-kns-pdf-table td.sp-ebay-article-cell .sp-ebay-article-title {
@@ -670,7 +808,7 @@ html body table.sp-kns-pdf-table td.sp-ebay-article-cell .sp-ebay-article-title 
 
 /* Paketnummer */
 html body table.sp-kns-pdf-table tr > td.sp-col-tracking {
-    order: 3 !important;
+    order: 4 !important;
     flex: 1 1 100% !important;
     display: flex !important;
     align-items: center !important;
@@ -693,36 +831,61 @@ html body table.sp-kns-pdf-table tr > td.sp-col-tracking button {
     height: auto !important;
     padding: 2px 7px !important;
     font-size: 12px !important;
+    background: #f8fafc !important;
+    border: 1px solid #e2e8f0 !important;
     border-radius: 6px !important;
 }
 
-/* Metadaten: Datum, Gewicht, eBay-Status */
+html body table.sp-kns-pdf-table tr > td.sp-col-tracking a {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 2px 8px !important;
+    border-radius: 6px !important;
+    background: #eff6ff !important;
+    color: #1e40af !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+    text-decoration: none !important;
+}
+
+/* Metadaten: Datum, Gewicht */
 html body table.sp-kns-pdf-table tr > td.sp-col-date,
-html body table.sp-kns-pdf-table tr > td.sp-col-weight,
-html body table.sp-kns-pdf-table tr > td.sp-ebay-status-cell {
-    order: 4 !important;
+html body table.sp-kns-pdf-table tr > td.sp-col-weight {
+    order: 5 !important;
     flex: 0 1 auto !important;
-    font-size: 12.5px !important;
+    font-size: 12px !important;
     color: #64748b !important;
 }
 
 html body table.sp-kns-pdf-table tr > td.sp-col-date *,
 html body table.sp-kns-pdf-table tr > td.sp-col-weight * {
-    font-size: 12.5px !important;
+    font-size: 12px !important;
     color: #64748b !important;
 }
 
-/* PDF-Aktionen */
+html body table.sp-kns-pdf-table tr > td.sp-col-weight.sp-has-text::before {
+    content: "·";
+    margin-right: 10px;
+    color: #cbd5e1;
+}
+
+html body table.sp-kns-pdf-table tr > td.sp-col-weight.sp-weight-kg::after {
+    content: " kg";
+    color: #64748b;
+}
+
+/* PDF-Aktionen (volle Breite, einheitliche Pill-Buttons, kein doppeltes openpdf-Icon) */
 html body table.sp-kns-pdf-table tr > td.sp-kns-pdf-cell,
 html body table.sp-kns-pdf-table tr > td.sp-kns-pdf-cell:last-child {
-    order: 5 !important;
+    order: 6 !important;
     flex: 1 1 100% !important;
     display: flex !important;
     flex-wrap: wrap !important;
     align-items: center !important;
     justify-content: flex-start !important;
     gap: 8px !important;
-    padding-top: 8px !important;
+    padding-top: 10px !important;
     padding-inline: 0 !important;
     margin-top: 4px !important;
     border-top: 1px solid #f1f5f9 !important;
@@ -730,9 +893,13 @@ html body table.sp-kns-pdf-table tr > td.sp-kns-pdf-cell:last-child {
     white-space: normal !important;
 }
 
+html body table.sp-kns-pdf-table td.sp-kns-pdf-cell:has(.kns-pdf-actions) > a.openpdf {
+    display: none !important;
+}
+
 html body table.sp-kns-pdf-table td.sp-kns-pdf-cell a.openpdf {
     margin: 0 !important;
-    min-height: 36px !important;
+    min-height: 38px !important;
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -743,18 +910,30 @@ html body table.sp-kns-pdf-table .kns-pdf-actions {
     flex-wrap: wrap !important;
     align-items: center !important;
     gap: 8px !important;
-    width: auto !important;
+    width: 100% !important;
     white-space: normal !important;
 }
 
 html body table.sp-kns-pdf-table .kns-pdf-actions > button,
 html body table.sp-kns-pdf-table .kns-pdf-actions > a {
-    min-height: 36px !important;
+    flex: 1 1 64px !important;
+    min-width: 0 !important;
+    min-height: 38px !important;
     height: auto !important;
-    padding: 6px 12px !important;
+    margin: 0 !important;
+    padding: 6px 8px !important;
     font-size: 13px !important;
+    font-weight: 600 !important;
     line-height: 1.2 !important;
     border-radius: 8px !important;
+    justify-content: center !important;
+}
+
+html body table.sp-kns-pdf-table .kns-pdf-actions > a {
+    background: #f8fafc !important;
+    border: 1px solid #cbd5e1 !important;
+    color: #475569 !important;
+    text-decoration: none !important;
 }
 
 /* Kleine Inline-Titel-Buttons nicht aufblasen */
