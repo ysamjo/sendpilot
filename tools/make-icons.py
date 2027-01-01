@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Erzeugt die Pairfob-Icons als PNG (16/32/48/128 px) ohne externe Abhängigkeiten.
+"""Erzeugt die SendPilot-Icons als PNG (16/32/48/128 px) ohne externe Abhängigkeiten.
 
-Motiv: abgerundetes Quadrat mit Türkis-Verlauf, darin ein weißes "P".
+Motiv: abgerundetes Quadrat mit diagonalem Indigo→Cyan-Verlauf, darin ein
+weißer Papierflieger mit schattierter Knickfläche (Senden/Pilot-Motiv).
+Gerendert wird mit Supersampling (Antialiasing), reiner Stdlib-Code.
 Aufruf: python3 tools/make-icons.py
 """
 
@@ -12,118 +14,92 @@ import zlib
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
 
-TEAL_TOP = (20, 184, 166)       # #14b8a6
-TEAL_BOTTOM = (13, 83, 82)      # #0d5352
+INDIGO = (79, 70, 229)    # #4f46e5
+CYAN = (6, 182, 212)      # #06b6d4
 WHITE = (255, 255, 255)
+SHADE = (186, 230, 253)   # #bae6fd – schattierte Knickfläche des Fliegers
 
 
 def lerp(a, b, t):
-    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+    return tuple(x + (y - x) * t for x, y in zip(a, b))
 
 
 def rounded_rect_alpha(x, y, size, radius):
-    """Deckung eines abgerundeten Quadrats (Antialiasing über Distanz)."""
-    inset = size * 0.06
-    r = radius
+    """Deckung eines abgerundeten Quadrats (0..1)."""
+    inset = size * 0.04
     left, top = inset, inset
     right, bottom = size - inset, size - inset
-    cx = min(max(x, left + r), right - r)
-    cy = min(max(y, top + r), bottom - r)
+    cx = min(max(x, left + radius), right - radius)
+    cy = min(max(y, top + radius), bottom - radius)
     dist = math.hypot(x - cx, y - cy)
-
-    inside_x = left <= x <= right
-    inside_y = top <= y <= bottom
-    if not (inside_x and inside_y):
+    if not (left <= x <= right and top <= y <= bottom):
         return 0.0
-    return max(0.0, min(1.0, (r + 0.5 - dist) if dist > 0 else 1.0))
-
-
-def letter_alpha(px, py, s, thickness):
-    """Alpha-Wert ob px,py im/dicht am P-Buchstaben liegt."""
-    t = thickness
-    # Vertikaler Balken
-    x0, x1 = s * 0.26, s * 0.26 + t
-    y0, y1 = s * 0.22, s * 0.78
-    # Bogen-Parameter
-    x_arc = s * 0.26
-    x_arc_end = s * 0.74
-    arc_r = (x_arc_end - x_arc) / 2
-    arc_cy = s * 0.50
-    arc_top = arc_cy - arc_r
-    arc_bot = arc_cy + arc_r
-    bow_height = arc_top - y0
-
-    # Vertikaler Balken
-    if x0 <= px <= x1 and y0 <= py <= y1:
+    if dist == 0:
         return 1.0
+    return max(0.0, min(1.0, radius + 0.5 - dist))
 
-    # Rechteck über dem Bogen
-    if x0 <= px <= x_arc_end and y0 <= py <= y0 + bow_height:
-        return 1.0
 
-    # Halbkreis (Bogen)
-    cx_arc = x_arc + arc_r
-    dx = px - cx_arc
-    if x_arc <= px <= x_arc_end and arc_top <= py <= arc_bot:
-        dy = py - arc_cy
-        if dx * dx + dy * dy <= arc_r * arc_r:
-            return 1.0
+def point_in_polygon(px, py, polygon):
+    """Ray-Casting Point-in-Polygon-Test."""
+    inside = False
+    n = len(polygon)
+    j = n - 1
+    for i in range(n):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
 
-    # Kantenglättung
-    aa = 1.5
 
-    # Zum Balken
-    bar_d = min(
-        abs(px - x0) if y0 <= py <= y1 else 999,
-        abs(px - x1) if y0 <= py <= y1 else 999,
-        abs(py - y0) if x0 <= px <= x1 else 999,
-        abs(py - y1) if x0 <= px <= x1 else 999
-    )
-
-    # Zum Bogen-Rechteck
-    rect_d = 999
-    if x0 <= px <= x_arc_end:
-        if abs(py - (y0 + bow_height)) < bow_height:
-            rect_d = min(rect_d, abs(px - x0), abs(px - x_arc_end))
-
-    # Zum Halbkreis
-    arc_d = 999
-    if x_arc - aa <= px <= x_arc_end + aa and arc_top - aa <= py <= arc_bot + aa:
-        if px >= x_arc - aa:
-            arc_d = abs(math.hypot(dx, py - arc_cy) - arc_r)
-
-    d = min(bar_d, rect_d, arc_d)
-    return max(0.0, min(1.0, 1.0 - d / aa)) if d < aa else 0.0
+# Papierflieger, nach oben-rechts gerichtet (normalisierte Koordinaten).
+NOSE = (0.88, 0.14)
+LEFT = (0.10, 0.44)
+NOTCH = (0.47, 0.58)   # konkave Kerbe zwischen den Flügeln
+BOTTOM = (0.38, 0.90)
+BODY = [NOSE, LEFT, NOTCH, BOTTOM]        # weißer Grundkörper
+FOLD = [NOSE, NOTCH, BOTTOM]              # schattierte Knickfläche
 
 
 def render(size):
-    radius = size * 0.22
-    thickness = size * 0.20
-    arc_bot = size * 0.74
+    ss = max(3, min(8, 320 // size))          # Supersampling-Faktor
+    big = size * ss
+    radius = big * 0.22
     pixels = bytearray()
 
     for y in range(size):
-        py = y + 0.5
         for x in range(size):
-            px = x + 0.5
-
-            bg_alpha = rounded_rect_alpha(px, py, size, radius)
-            if bg_alpha <= 0:
+            hits = 0
+            r_sum = g_sum = b_sum = 0
+            for sy in range(ss):
+                py = (y + (sy + 0.5) / ss) * ss
+                for sx in range(ss):
+                    px = (x + (sx + 0.5) / ss) * ss
+                    bg_alpha = rounded_rect_alpha(px, py, big, radius)
+                    if bg_alpha <= 0:
+                        continue
+                    hits += 1
+                    # Diagonaler Verlauf oben-links → unten-rechts
+                    t = (px + py) / (2.0 * big)
+                    color = lerp(INDIGO, CYAN, t)
+                    nx, ny = px / big, py / big  # normalisierte Koordinaten fürs Polygon
+                    if point_in_polygon(nx, ny, FOLD):
+                        color = SHADE
+                    elif point_in_polygon(nx, ny, BODY):
+                        color = WHITE
+                    r_sum += color[0]
+                    g_sum += color[1]
+                    b_sum += color[2]
+            if hits == 0:
                 pixels += bytes((0, 0, 0, 0))
-                continue
-
-            base = lerp(TEAL_TOP, TEAL_BOTTOM, py / size)
-
-            # P-Letter Alpha
-            p_alpha = letter_alpha(px, py, size, thickness)
-            if p_alpha > 0:
-                color = [c + (w - c) * p_alpha for c, w in zip(base, WHITE)]
             else:
-                color = list(base)
-
-            alpha = round(255 * bg_alpha)
-            pixels += bytes((round(color[0]), round(color[1]), round(color[2]), alpha))
-
+                pixels += bytes((
+                    round(r_sum / hits),
+                    round(g_sum / hits),
+                    round(b_sum / hits),
+                    round(255 * hits / (ss * ss)),
+                ))
     return pixels
 
 
