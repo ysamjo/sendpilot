@@ -520,6 +520,254 @@ div.methodesitem_sel {
     border-radius: 8px !important;
 }
 
+/* --- Screen 1: eBay-Import – Filterleiste, neue Spalten & Scroll-Box --- */
+
+/* Auf dem Handy bleibt die Tabelle eine Kartenliste – die Scroll-Box wird aufgelöst. */
+.sp-ebay-scroll {
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+}
+
+html body #sp-ebay-import-bar {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    margin: 0 0 10px 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+}
+
+html body #sp-ebay-import-bar .sp-ei-info {
+    order: 0 !important;
+    flex: 1 1 100% !important;
+    margin: 0 !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    color: #475569 !important;
+    white-space: normal !important;
+}
+
+html body #sp-ebay-import-bar input.sp-ei-search {
+    order: 1 !important;
+    flex: 1 1 100% !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    min-height: 44px !important;
+    padding: 8px 12px !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 10px !important;
+    background: #ffffff !important;
+    font-size: 16px !important;
+}
+
+html body #sp-ebay-import-bar select.sp-ei-select {
+    order: 2 !important;
+    flex: 1 1 calc(50% - 4px) !important;
+    min-width: 0 !important;
+    width: auto !important;
+    min-height: 44px !important;
+    padding: 8px 10px !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 10px !important;
+    background: #ffffff !important;
+    font-size: 14px !important;
+    color: #334155 !important;
+}
+
+html body #sp-ebay-import-bar .sp-ei-columns {
+    order: 3 !important;
+    flex: 1 1 calc(50% - 4px) !important;
+    display: flex !important;
+    position: relative !important;
+}
+
+html body #sp-ebay-import-bar .sp-ei-columns > button.sp-ei-btn {
+    flex: 1 1 100% !important;
+    min-height: 44px !important;
+    padding: 8px 10px !important;
+    font-size: 14px !important;
+    border-radius: 10px !important;
+}
+
+html body #sp-ebay-import-bar #sp-ei-refresh {
+    order: 4 !important;
+    flex: 1 1 100% !important;
+    min-height: 44px !important;
+    padding: 8px 10px !important;
+    font-size: 14px !important;
+    border-radius: 10px !important;
+    background: #1e40af !important;
+    border-color: #1e40af !important;
+    color: #ffffff !important;
+}
+
+html body #sp-ebay-import-bar .sp-ei-columns-panel {
+    left: 0 !important;
+    right: auto !important;
+    top: calc(100% + 6px) !important;
+    min-width: 200px !important;
+    padding: 10px !important;
+    border-radius: 10px !important;
+    z-index: 80 !important;
+}
+
+html body #sp-ebay-import-bar .sp-ei-columns-panel label {
+    min-height: 40px !important;
+    padding: 6px 4px !important;
+    font-size: 14px !important;
+}
+
+html body #sp-ebay-import-bar .sp-ei-columns-panel input[type="checkbox"] {
+    width: 20px !important;
+    height: 20px !important;
+    min-height: 0 !important;
+}
+
+/* Ausgeblendete Spalten/Zeilen bleiben auch im Karten-Layout verborgen. */
+table.tblebaydata td.sp-ei-col-hidden,
+table.tblebaydata th.sp-ei-col-hidden {
+    display: none !important;
+}
+
+table.tblebaydata tr.sp-ei-row-hidden {
+    display: none !important;
+}
+
+/* Paketschein-Spalten als Kartenzeilen */
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-cell {
+    order: 5 !important;
+    flex: 0 1 auto !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+    font-size: 12.5px !important;
+    color: #334155 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-cell:has(> .sp-ei-empty) {
+    display: none !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-tracking {
+    order: 4 !important;
+    flex: 1 1 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+    padding-top: 8px !important;
+    border-top: 1px solid #f1f5f9 !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+    font-size: 13px !important;
+    color: #1e40af !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-tracking > span {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+    font-size: 13px !important;
+    color: #1e40af !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-tracking .sp-ei-carrier {
+    padding: 1px 6px;
+    margin-left: 0 !important;
+    border-radius: 999px;
+    background: #e8eeff;
+    color: #1e40af;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 10.5px !important;
+    font-weight: 700;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-tracking button.sp-ei-copy {
+    min-height: 30px !important;
+    padding: 2px 8px !important;
+    margin-left: 0 !important;
+    font-size: 13px !important;
+    background: #f8fafc !important;
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 8px !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-date,
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-weight {
+    order: 5 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    font-size: 12px !important;
+    color: #64748b !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-date::before {
+    content: "Datum: ";
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-weight::before {
+    content: "Gewicht: ";
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-pdf {
+    order: 6 !important;
+    flex: 1 1 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    padding-top: 8px !important;
+    border-top: 1px solid #f1f5f9 !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-pdf .sp-ei-status {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 3px 9px !important;
+    border-radius: 999px !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-pdf .sp-ei-pdf-actions {
+    display: inline-flex !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+    margin-left: auto !important;
+}
+
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-pdf .sp-ei-pdf-actions > a,
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td.sp-ei-col-pdf .sp-ei-pdf-actions > button {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-width: 38px !important;
+    min-height: 34px !important;
+    padding: 4px 9px !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    border-radius: 8px !important;
+}
+
+/* Portal-Aktionen bleiben die letzte Kartenzeile. */
+table.tblebaydata tr:not(.ebaypakdatarow):not(.ebaypakheader):has(> td.datarow) > td:last-child {
+    order: 7 !important;
+}
+
 /* --- Screen 2: Paketschein – vertikal gestapelte Adress-Karten ---------- */
 
 .sp-addr-stack {

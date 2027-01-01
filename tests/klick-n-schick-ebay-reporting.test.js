@@ -317,10 +317,17 @@ function createHarness(options = {}) {
         printFormat = 'a4_centered',
         portalHtml = '',
         portalRows = [],
-        fulfillments = []
+        fulfillments = [],
+        currentPath = '/portal/meinklicknschick/meinepaketscheine',
+        importRows = null,
+        parcels = [],
+        parcelPages = null
     } = options;
 
     const fetchCalls = [];
+    const printCalls = [];
+    const downloadCalls = [];
+    const postCalls = [];
 
     /** Fake-DOM der Ebay-Import-Tabelle (tblebaydata). */
     function buildPortalDoc() {
@@ -359,8 +366,128 @@ function createHarness(options = {}) {
         return portalDoc;
     }
 
+    /** Fake-DOM einer Paketschein-Antwort (overviewprovider.aspx) mit Pager. */
+    function buildParcelPageDoc(list, totalPages) {
+        const pageDoc = new FakeDocument();
+        const table = pageDoc.createElement('table');
+        (list || []).forEach((parcel) => {
+            const tr = pageDoc.createElement('tr');
+            const values = [
+                parcel.trackingNumber,
+                parcel.date || '31.12.2026 20:11',
+                parcel.sender || 'Herr Andreas Stegmann',
+                parcel.recipient || '',
+                parcel.weight || '2,00'
+            ];
+            values.forEach((value) => {
+                const td = pageDoc.createElement('td');
+                td.className = 'tdoverflow';
+                const span = pageDoc.createElement('span');
+                span.setAttribute('title', String(value));
+                span.textContent = String(value);
+                td.appendChild(span);
+                tr.appendChild(td);
+            });
+            const actionTd = pageDoc.createElement('td');
+            const link = pageDoc.createElement('a');
+            link.setAttribute('class', 'openpdf');
+            link.setAttribute('dataid', String(parcel.dataid || ''));
+            actionTd.appendChild(link);
+            tr.appendChild(actionTd);
+            table.appendChild(tr);
+        });
+        if (totalPages > 1) {
+            const pagerRow = pageDoc.createElement('tr');
+            const pagerTd = pageDoc.createElement('td');
+            pagerTd.className = 'tdPager';
+            for (let page = 2; page <= totalPages; page += 1) {
+                const link = pageDoc.createElement('a');
+                link.className = 'pagerlink';
+                link.setAttribute('pageid', String(page));
+                pagerTd.appendChild(link);
+            }
+            pagerRow.appendChild(pagerTd);
+            table.appendChild(pagerRow);
+        }
+        pageDoc.body.appendChild(table);
+        return pageDoc;
+    }
+
+    /** Fake-DOM der eBay-Import-Seite inklusive Kopf- und Datentabelle. */
+    function buildImportDoc(entries) {
+        const container = doc.createElement('div');
+        container.id = 'ContentPlaceHolder1_ebaydata';
+
+        const headerGrid = doc.createElement('div');
+        headerGrid.className = 'ajaxgrid';
+        const headerTable = doc.createElement('table');
+        headerTable.setAttribute('class', 'tblebaydata');
+        const headerRow = doc.createElement('tr');
+        ['Käufer', 'Bezeichnung', 'Importiert', 'Bezahlt', ''].forEach((label, index) => {
+            const td = doc.createElement('td');
+            td.className = 'headerrow';
+            td.textContent = label;
+            td.setAttribute('style', `width:${[15, 44, 17, 17, 7][index]}%`);
+            headerRow.appendChild(td);
+        });
+        headerTable.appendChild(headerRow);
+        headerGrid.appendChild(headerTable);
+
+        const bodyGrid = doc.createElement('div');
+        bodyGrid.className = 'ajaxgrid';
+        const bodyTable = doc.createElement('table');
+        bodyTable.setAttribute('class', 'tblebaydata');
+        entries.forEach((entry) => {
+            const tr = doc.createElement('tr');
+            const buyerTd = doc.createElement('td');
+            buyerTd.className = 'datarow tdoverflow';
+            const buyerSpan = doc.createElement('span');
+            buyerSpan.setAttribute('title', [
+                entry.account || 'konto',
+                entry.buyer,
+                'Musterweg 1',
+                '00000 Musterstadt',
+                'Germany'
+            ].join(' :: '));
+            buyerSpan.textContent = entry.account || 'konto';
+            buyerTd.appendChild(buyerSpan);
+            tr.appendChild(buyerTd);
+
+            const cells = [
+                { value: entry.article || 'LEGO Set', title: `${entry.article || 'LEGO Set'}\n` },
+                { value: entry.imported || '20.12.2026 10:00', title: entry.imported || '20.12.2026 10:00' },
+                { value: entry.paid || '19.12.2026 09:00', title: entry.paid || '19.12.2026 09:00' }
+            ];
+            cells.forEach((cell) => {
+                const td = doc.createElement('td');
+                td.className = 'datarow tdoverflow';
+                const span = doc.createElement('span');
+                span.setAttribute('title', cell.title);
+                span.textContent = cell.value;
+                td.appendChild(span);
+                tr.appendChild(td);
+            });
+
+            const actionTd = doc.createElement('td');
+            actionTd.className = 'datarow';
+            const addLink = doc.createElement('a');
+            addLink.className = 'pakadd';
+            addLink.setAttribute('dataid', String(entry.dataid || '1'));
+            addLink.textContent = ' + ';
+            actionTd.appendChild(addLink);
+            tr.appendChild(actionTd);
+            bodyTable.appendChild(tr);
+        });
+        bodyGrid.appendChild(bodyTable);
+        container.appendChild(headerGrid);
+        container.appendChild(bodyGrid);
+        doc.body.appendChild(container);
+        return { container, headerGrid, headerTable, headerRow, bodyGrid, bodyTable };
+    }
+
     const doc = new FakeDocument();
     rows.forEach((row) => appendParcelRow(doc, row));
+    if (importRows) buildImportDoc(importRows);
 
     const messages = [];
     const toasts = [];
@@ -472,7 +599,7 @@ function createHarness(options = {}) {
         document: doc,
         extension,
         isIframe: false,
-        currentPath: '/portal/meinklicknschick/meinepaketscheine',
+        currentPath,
         localStorage: {
             getItem: (key) => (localStore.has(key) ? localStore.get(key) : null),
             setItem: (key, val) => localStore.set(key, String(val)),
@@ -512,15 +639,37 @@ function createHarness(options = {}) {
         },
         downloadPdfBlob: (blob, filename) => downloads.push({ blob, filename }),
         printPdfBlob: (blob) => printedBlobs.push(blob),
-        fetch: (url) => {
+        fetch: (url, init) => {
             fetchCalls.push(url);
+            if (String(url).includes('overviewprovider.aspx')) {
+                const body = init && init.body ? String(init.body) : '';
+                postCalls.push({ url: String(url), body, method: init && init.method });
+                const pageMatch = body.match(/page=(\d+)/);
+                const page = pageMatch ? Number(pageMatch[1]) : 1;
+                const pages = parcelPages && parcelPages.length ? parcelPages : [parcels];
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    text: async () => `__PARCEL_PAGE__${page}|${pages.length}`
+                });
+            }
             return Promise.resolve({ ok: true, status: 200, text: async () => portalHtml });
         },
         DOMParser: class {
-            parseFromString() {
+            parseFromString(input) {
+                const text = String(input || '');
+                if (text.startsWith('__PARCEL_PAGE__')) {
+                    const [pagePart, totalPart] = text.slice('__PARCEL_PAGE__'.length).split('|');
+                    const page = Number(pagePart);
+                    const pages = parcelPages && parcelPages.length ? parcelPages : [parcels];
+                    const list = page >= 1 && page <= pages.length ? pages[page - 1] : [];
+                    return buildParcelPageDoc(list, Number(totalPart) || pages.length);
+                }
                 return buildPortalDoc();
             }
         },
+        printLabelDirect: (url, dataid, mode, opts) => printCalls.push({ url, dataid, mode, opts }),
+        downloadLabelProcessed: (url, dataid, mode, opts) => downloadCalls.push({ url, dataid, mode, opts }),
         console
     };
 
@@ -547,7 +696,21 @@ function createHarness(options = {}) {
         'this.toggleEbayShipped = toggleEbayShipped;\n' +
         'this.downloadNewEbayLabels = downloadNewEbayLabels;\n' +
         'this.resolveEbayTitleForPdf = resolveEbayTitleForPdf;\n' +
-        'this.formatEbayOrderTitle = formatEbayOrderTitle;\n',
+        'this.formatEbayOrderTitle = formatEbayOrderTitle;\n' +
+        'this.parseKnsDateTime = parseKnsDateTime;\n' +
+        'this.parsePortalParcels = parsePortalParcels;\n' +
+        'this.parsePortalParcelLastPage = parsePortalParcelLastPage;\n' +
+        'this.fetchPortalParcels = fetchPortalParcels;\n' +
+        'this.readEbayImportRow = readEbayImportRow;\n' +
+        'this.matchImportParcels = matchImportParcels;\n' +
+        'this.ebayImportContext = ebayImportContext;\n' +
+        'this.collectEbayImportRows = collectEbayImportRows;\n' +
+        'this.setupEbayImportTable = setupEbayImportTable;\n' +
+        'this.refreshEbayImportTable = refreshEbayImportTable;\n' +
+        'this.applyEbayImportFilterAndSort = applyEbayImportFilterAndSort;\n' +
+        'this.setEbayImportColumnHidden = setEbayImportColumnHidden;\n' +
+        'this.ebayImportParcelPdfUrl = ebayImportParcelPdfUrl;\n' +
+        'this.renderEbayImportPdfCell = renderEbayImportPdfCell;\n',
         sandbox
     );
 
@@ -558,6 +721,9 @@ function createHarness(options = {}) {
         toasts,
         orders,
         fetchCalls,
+        postCalls,
+        printCalls,
+        downloadCalls,
         downloads,
         printedBlobs,
         processedModes,
@@ -565,6 +731,7 @@ function createHarness(options = {}) {
         scheduledTimers,
         createCalls,
         shippedCalls,
+        setupImport: () => sandbox.setupEbayImportTable(),
         get maxActiveCreates() { return maxActiveCreates; },
         get shippedList() { return shippedList.slice(); },
         setup: () => sandbox.setupEbayReporting(),
@@ -1846,6 +2013,249 @@ check('Titel wird tab-übergreifend über localStorage für showfile.aspx gemerk
 
     const resolvedWithoutParcel = await h.sandbox.resolveEbayTitleForPdf('777888', null);
     assert.strictEqual(resolvedWithoutParcel, 'LEGO Technic 42143 Ferrari Daytona SP3');
+});
+
+// --- eBay-Import-Tabelle: Paketschein-Spalten, Filter & Sortierung -----------
+function importTestRows() {
+    return [
+        {
+            account: 'plu84477',
+            buyer: 'Felix Plmpe',
+            article: 'LEGO 43237 Blumentopf',
+            imported: '17.12.2026 14:28',
+            paid: '16.12.2026 17:29'
+        },
+        {
+            account: 'usedthings0905',
+            buyer: 'Marco Eissner',
+            article: 'LEGO 77072 Knochen-Schali',
+            imported: '21.12.2026 05:20',
+            paid: '20.12.2026 15:09'
+        },
+        {
+            account: 'kunde3',
+            buyer: 'Alexander Rossner',
+            article: 'LEGO 40906 Sushi',
+            imported: '31.12.2026 15:00',
+            paid: '30.12.2026 12:00'
+        }
+    ];
+}
+
+check('parseKnsDateTime liest deutsche Portal-Datumsangaben', () => {
+    const h = createHarness();
+
+    assert.strictEqual(
+        h.sandbox.parseKnsDateTime('31.12.2026 20:11'),
+        new Date(2026, 11, 31, 20, 11).getTime()
+    );
+    assert.strictEqual(
+        h.sandbox.parseKnsDateTime('20.12.2026'),
+        new Date(2026, 11, 20, 0, 0).getTime()
+    );
+    assert.strictEqual(h.sandbox.parseKnsDateTime(''), 0);
+});
+
+check('parsePortalParcels liest Sendungsnummer, Datum, Empfänger, Gewicht und PDF-dataid', () => {
+    const h = createHarness();
+    const doc = new FakeDocument();
+    appendParcelRow(doc, {
+        tracking: '01906066269058',
+        date: '31.12.2026 20:11',
+        recipient: 'Alexander Rossner',
+        weight: '2,00',
+        dataid: '137208'
+    });
+
+    const parcels = h.sandbox.parsePortalParcels(doc);
+    assert.strictEqual(parcels.length, 1);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(parcels[0])), {
+        trackingNumber: '01906066269058',
+        date: '31.12.2026 20:11',
+        sender: 'Herr Andreas Stegmann',
+        recipient: 'Alexander Rossner',
+        weight: '2,00',
+        dataid: '137208'
+    });
+});
+
+check('fetchPortalParcels lädt alle Seiten über overviewprovider.aspx', async () => {
+    const h = createHarness({
+        parcelPages: [
+            [{ trackingNumber: 'TRACK-2', recipient: 'Neu Kunde', dataid: '2' }],
+            [{ trackingNumber: 'TRACK-1', recipient: 'Alt Kunde', dataid: '1' }]
+        ]
+    });
+
+    const parcels = await h.sandbox.fetchPortalParcels();
+    assert.strictEqual(parcels.length, 2);
+    assert.strictEqual(parcels[0].trackingNumber, 'TRACK-2');
+    assert.strictEqual(parcels[1].trackingNumber, 'TRACK-1');
+
+    assert.strictEqual(h.postCalls.length, 2);
+    assert.ok(h.postCalls[0].url.includes('/portal/ajax/overviewprovider.aspx'));
+    assert.strictEqual(h.postCalls[0].method, 'POST');
+    assert.ok(h.postCalls[0].body.includes('aktion=getpaketscheine'));
+    assert.ok(h.postCalls[0].body.includes('sort=datum_desc'));
+    assert.ok(h.postCalls[0].body.includes('page=1'));
+    assert.ok(h.postCalls[1].body.includes('page=2'));
+});
+
+check('matchImportParcels ordnet per Empfängername zu (exakt, fuzzy, keiner)', () => {
+    const h = createHarness();
+    const parcels = [
+        { trackingNumber: '01906066269058', recipient: ' Alexander Rossner', dataid: '137208' },
+        { trackingNumber: '1234567890123456', recipient: 'Michael Tubbesing', dataid: '9' }
+    ];
+
+    const exact = h.sandbox.matchImportParcels(parcels, { buyer: 'Alexander Rossner' });
+    assert.strictEqual(exact.parcel.trackingNumber, '01906066269058');
+
+    const fuzzy = h.sandbox.matchImportParcels(parcels, { buyer: 'M Tubbesing' });
+    assert.strictEqual(fuzzy.parcel.trackingNumber, '1234567890123456');
+
+    const none = h.sandbox.matchImportParcels(parcels, { buyer: 'Niemand Anders' });
+    assert.strictEqual(none.parcel, null);
+});
+
+check('eBay-Import-Tabelle bekommt Paketschein-Spalten, PDF-Aktionen und Scroll-Box', async () => {
+    const h = createHarness({
+        currentPath: '/portal/ebayimport',
+        importRows: importTestRows(),
+        reported: [
+            {
+                orderId: '07-15638-50199',
+                trackingNumber: '01906066269058',
+                carrier: 'DPD',
+                reportedAt: '2026-12-31T19:11:00.000Z'
+            }
+        ],
+        parcelPages: [[
+            { trackingNumber: '01906066269058', date: '31.12.2026 20:11', recipient: 'Alexander Rossner', weight: '2,00', dataid: '137208' },
+            { trackingNumber: '01906066269057', date: '31.12.2026 15:57', recipient: 'Felix Plmpe', weight: '4,00', dataid: '137207' }
+        ]]
+    });
+
+    h.setupImport();
+    await wait(50);
+
+    const bar = h.doc.getElementById('sp-ebay-import-bar');
+    assert.ok(bar, 'Filterleiste muss existieren');
+    assert.ok(h.doc.getElementById('sp-ei-search'), 'Suchfeld muss existieren');
+    assert.ok(h.doc.getElementById('sp-ei-status'), 'Statusfilter muss existieren');
+    assert.ok(h.doc.getElementById('sp-ei-sort'), 'Sortierung muss existieren');
+    assert.ok(h.doc.getElementById('sp-ei-columns-btn'), 'Spalten-Knopf muss existieren');
+
+    const ctx = h.sandbox.ebayImportContext();
+    assert.ok(ctx.container.classList.contains('sp-ebay-scroll'), 'Tabelle liegt in der Scroll-Box');
+    assert.strictEqual(bar.parentElement, ctx.container.parentElement, 'Leiste sitzt über der Tabelle');
+
+    const headerTable = ctx.headerTable;
+    const trackingHeader = headerTable.querySelector('.sp-ei-header.sp-ei-col-tracking');
+    const pdfHeader = headerTable.querySelector('.sp-ei-header.sp-ei-col-pdf');
+    assert.ok(trackingHeader, 'Kopfzeile hat Sendungsnummer-Spalte');
+    assert.ok(pdfHeader, 'Kopfzeile hat PDF/Status-Spalte');
+    assert.strictEqual(trackingHeader.textContent, 'Sendungsnummer');
+    assert.strictEqual(pdfHeader.textContent, 'PDF / Status');
+
+    const rows = h.sandbox.collectEbayImportRows(ctx.bodyTable);
+    assert.strictEqual(rows.length, 3);
+
+    const rossner = rows[2];
+    const trackingCell = rossner.querySelector('.sp-ei-cell.sp-ei-col-tracking');
+    assert.ok(trackingCell.textContent.includes('01906066269058'));
+    assert.ok(trackingCell.textContent.includes('DPD'));
+    assert.ok(rossner.querySelector('.sp-ei-col-date').textContent.includes('31.12.2026 20:11'));
+    assert.strictEqual(rossner.querySelector('.sp-ei-col-weight').textContent, '2,00 kg');
+
+    const pdfCell = rossner.querySelector('.sp-ei-col-pdf');
+    assert.strictEqual(pdfCell.querySelector('.sp-ei-status').textContent, '✓ Gemeldet');
+    assert.ok(pdfCell.querySelector('.sp-ei-status-reported'));
+    const openLink = pdfCell.querySelector('.sp-ei-pdf-open');
+    assert.ok(openLink, 'PDF-Link muss vorhanden sein');
+    assert.ok(openLink.getAttribute('href').includes('dataid=137208'));
+
+    pdfCell.querySelector('.sp-ei-pdf-print').click();
+    assert.strictEqual(h.printCalls.length, 1);
+    assert.strictEqual(h.printCalls[0].dataid, '137208');
+    assert.strictEqual(h.printCalls[0].mode, 'a4_centered');
+    pdfCell.querySelector('.sp-ei-pdf-a4').click();
+    pdfCell.querySelector('.sp-ei-pdf-a6').click();
+    assert.strictEqual(h.downloadCalls.length, 2);
+    assert.strictEqual(h.downloadCalls[0].mode, 'a4_centered');
+    assert.strictEqual(h.downloadCalls[1].mode, 'a6_label');
+
+    const felix = rows[0];
+    assert.ok(felix.querySelector('.sp-ei-col-tracking').textContent.includes('01906066269057'));
+    assert.strictEqual(felix.querySelector('.sp-ei-col-pdf').querySelector('.sp-ei-status').textContent, 'offen');
+
+    const marco = rows[1];
+    assert.ok(marco.querySelector('.sp-ei-col-tracking').textContent.includes('–'));
+    assert.strictEqual(marco.querySelector('.sp-ei-col-pdf').querySelector('.sp-ei-status'), null);
+    assert.ok(bar.querySelector('.sp-ei-info').textContent.includes('2 von 3 Verkäufen'));
+});
+
+check('eBay-Import-Tabelle: Filter, Sortierung und Spaltenausblendung', async () => {
+    const h = createHarness({
+        currentPath: '/portal/ebayimport',
+        importRows: importTestRows(),
+        parcelPages: [[
+            { trackingNumber: '01906066269058', date: '31.12.2026 20:11', recipient: 'Alexander Rossner', weight: '2,00', dataid: '137208' }
+        ]]
+    });
+
+    h.setupImport();
+    await wait(50);
+
+    const ctx = h.sandbox.ebayImportContext();
+    const rows = () => h.sandbox.collectEbayImportRows(ctx.bodyTable);
+    const visibleRows = () => rows().filter((row) => !row.classList.contains('sp-ei-row-hidden'));
+
+    const search = h.doc.getElementById('sp-ei-search');
+    search.value = 'rossner';
+    search.dispatchEvent({ type: 'input' });
+    assert.strictEqual(visibleRows().length, 1);
+    assert.ok(visibleRows()[0].querySelector('.sp-ei-col-tracking').textContent.includes('01906066269058'));
+
+    search.value = '';
+    search.dispatchEvent({ type: 'input' });
+    assert.strictEqual(visibleRows().length, 3);
+
+    const status = h.doc.getElementById('sp-ei-status');
+    status.value = 'noparcel';
+    status.dispatchEvent({ type: 'change' });
+    assert.strictEqual(visibleRows().length, 2);
+    status.value = 'parcel';
+    status.dispatchEvent({ type: 'change' });
+    assert.strictEqual(visibleRows().length, 1);
+    status.value = '';
+    status.dispatchEvent({ type: 'change' });
+    assert.strictEqual(visibleRows().length, 3);
+
+    const names = () => rows().map((row) => row.__spEbayImportMeta.info.buyer).join('|');
+    assert.strictEqual(names(), 'Felix Plmpe|Marco Eissner|Alexander Rossner');
+
+    const sort = h.doc.getElementById('sp-ei-sort');
+    sort.value = 'newest';
+    sort.dispatchEvent({ type: 'change' });
+    assert.strictEqual(names(), 'Alexander Rossner|Marco Eissner|Felix Plmpe');
+
+    sort.value = 'standard';
+    sort.dispatchEvent({ type: 'change' });
+    assert.strictEqual(names(), 'Felix Plmpe|Marco Eissner|Alexander Rossner');
+
+    const toggle = h.doc.querySelector('.sp-ei-col-toggle-buyer');
+    assert.ok(toggle, 'Spalten-Schalter für Käufer muss existieren');
+    toggle.checked = false;
+    toggle.dispatchEvent({ type: 'change' });
+    const buyerCells = h.doc.querySelectorAll('.sp-ei-col-buyer');
+    assert.ok(buyerCells.length >= 4, 'Kopfzeile plus drei Verkaufszeilen');
+    assert.ok(buyerCells.every((cell) => cell.classList.contains('sp-ei-col-hidden')));
+    assert.ok(h.sandbox.localStorage.getItem('sp_ebay_import_hidden_cols').includes('buyer'));
+
+    h.sandbox.setEbayImportColumnHidden('buyer', false);
+    assert.ok(buyerCells.every((cell) => !cell.classList.contains('sp-ei-col-hidden')));
+    assert.strictEqual(toggle.checked, true);
 });
 
 // ---------------------------------------------------------------------------

@@ -4100,6 +4100,7 @@
         const key = knsNormalizeTracking(trackingNumber);
         knsReportedIndex.set(key || trackingNumber, info);
         annotateEbayRows();
+        refreshEbayImportTable();
     }
 
     function confirmEbayReporting() {
@@ -4206,6 +4207,7 @@
             if (response && response.ok && Array.isArray(response.reported)) {
                 knsReportedIndex = knsMergeReportedIndex(knsReportedIndex, response.reported);
                 annotateEbayRows();
+                refreshEbayImportTable();
                 return;
             }
             // Fehlversuch: beim nächsten Start erneut versuchen, statt dauerhaft ohne Index zu laufen.
@@ -4228,6 +4230,7 @@
             if (response && response.ok && Array.isArray(response.shipped)) {
                 knsShippedSet = new Set(response.shipped.map(knsNormalizeTracking).filter(Boolean));
                 annotateEbayRows();
+                refreshEbayImportTable();
                 return;
             }
             // Fehlversuch: beim nächsten Start erneut versuchen.
@@ -4257,6 +4260,7 @@
         if (!knsShippedSet) knsShippedSet = new Set();
         parcels.forEach((parcel) => knsShippedSet.add(knsNormalizeTracking(parcel.trackingNumber)));
         annotateEbayRows();
+        refreshEbayImportTable();
         const summary = `${parcels.length} Paketschein(e) als verschickt markiert`;
         return persistEbayShipped()
             .then(() => {
@@ -4277,6 +4281,7 @@
         if (nowShipped) knsShippedSet.add(key);
         else knsShippedSet.delete(key);
         annotateEbayRows();
+        refreshEbayImportTable();
         knsSendMessage({
             type: 'SENDPILOT_EBAY_SET_SHIPPED',
             trackings: [trackingNumber],
@@ -4515,6 +4520,1064 @@
         if (!knsTitlesAutoFetched) {
             knsTitlesAutoFetched = true;
             void refreshEbayArticleTitles({ quiet: true });
+        }
+    }
+
+
+    // --- 12.7 eBay-Import-Tabelle: Paketschein-Spalten, Filter & Sortierung ---
+    const KNS_EI_PARCEL_ENDPOINT = '/portal/ajax/overviewprovider.aspx';
+    const KNS_EI_PARCEL_MAX_PAGES = 12;
+    const KNS_EI_COLUMNS = [
+        { key: 'buyer', label: 'Käufer', width: 11 },
+        { key: 'article', label: 'Bezeichnung', width: 28 },
+        { key: 'imported', label: 'Importiert', width: 9 },
+        { key: 'paid', label: 'Bezahlt', width: 9 },
+        { key: 'tracking', label: 'Sendungsnummer', width: 13 },
+        { key: 'date', label: 'Datum', width: 9 },
+        { key: 'weight', label: 'Gewicht', width: 6 },
+        { key: 'pdf', label: 'PDF / Status', width: 11 },
+        { key: 'actions', label: '', width: 4 }
+    ];
+    const KNS_EI_COLUMN_KEYS = KNS_EI_COLUMNS.map((column) => column.key);
+    const KNS_EI_INSERTED_KEYS = ['tracking', 'date', 'weight', 'pdf'];
+    const KNS_EI_HIDDEN_COLS_KEY = 'sp_ebay_import_hidden_cols';
+
+    // Zuletzt vom Portal geladene Paketscheine (alle Seiten, neueste zuerst).
+    let knsImportParcels = null;
+    let knsImportParcelsPromise = null;
+    let knsImportParcelsRequested = false;
+    let knsImportParcelsError = '';
+    let knsImportHiddenCols = null;
+    const knsImportFilterState = { search: '', status: '', sort: 'standard' };
+
+    function knsSetText(node, value) {
+        const next = String(value == null ? '' : value);
+        if (node && node.textContent !== next) node.textContent = next;
+    }
+
+    function knsSetClassFlag(node, className, enabled) {
+        if (!node || !node.classList) return;
+        const has = node.classList.contains(className);
+        if (has !== Boolean(enabled)) node.classList.toggle(className, Boolean(enabled));
+    }
+
+    /** Parst deutsche Datumsangaben des Portals ("31.12.2026 20:11"). */
+    function parseKnsDateTime(value) {
+        const text = String(value == null ? '' : value).trim();
+        const match = text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+        if (!match) {
+            const parsed = Date.parse(text);
+            return Number.isFinite(parsed) ? parsed : 0;
+        }
+        const [, day, month, year, hour, minute] = match;
+        return new Date(
+            Number(year), Number(month) - 1, Number(day),
+            Number(hour || 0), Number(minute || 0)
+        ).getTime();
+    }
+
+    /**
+     * Parst die Paketschein-Tabelle (Antwort von overviewprovider.aspx bzw.
+     * /portal/meinklicknschick/meinepaketscheine): Sendungsnummer, Datum,
+     * Absender, Empfänger, Gewicht und PDF-dataid (a.openpdf).
+     */
+    function parsePortalParcels(root) {
+        const parcels = [];
+        if (!root || typeof root.querySelectorAll !== 'function') return parcels;
+        Array.from(root.querySelectorAll('tr')).forEach((row) => {
+            const link = row.querySelector ? row.querySelector('a.openpdf[dataid]') : null;
+            if (!link) return;
+            const cells = Array.from(row.children || [])
+                .filter((cell) => cell && String(cell.tagName || '').toUpperCase() === 'TD');
+            if (cells.length < 5) return;
+            const readCell = (index) => {
+                const cell = cells[index];
+                if (!cell) return '';
+                const span = cell.querySelector ? cell.querySelector('span[title]') : null;
+                const raw = span ? span.getAttribute('title') : cell.textContent;
+                return String(raw == null ? '' : raw).trim();
+            };
+            const trackingNumber = readCell(0);
+            if (!trackingNumber) return;
+            parcels.push({
+                trackingNumber,
+                date: readCell(1),
+                sender: readCell(2),
+                recipient: readCell(3),
+                weight: readCell(4),
+                dataid: link.getAttribute('dataid') || ''
+            });
+        });
+        return parcels;
+    }
+
+    /** Höchste Seitenzahl aus dem Pager der Paketschein-Antwort. */
+    function parsePortalParcelLastPage(root) {
+        if (!root || typeof root.querySelectorAll !== 'function') return 1;
+        let last = 1;
+        Array.from(root.querySelectorAll('a.pagerlink')).forEach((link) => {
+            const value = Number.parseInt(link.getAttribute('pageid') || '', 10);
+            if (Number.isFinite(value) && value > last) last = value;
+        });
+        return last;
+    }
+
+    /** POST an eine Portal-Ajax-Route (gleiche Origin, Login-Cookies inklusive). */
+    function knsPortalPost(path, params) {
+        const body = Object.keys(params || {}).map((key) =>
+            `${encodeURIComponent(key)}=${encodeURIComponent(params[key] == null ? '' : params[key])}`
+        ).join('&');
+        return fetch(path, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body
+        }).then((response) => {
+            if (!response.ok) throw new Error(`HTTP ${response.status} für ${path}`);
+            return response.text();
+        });
+    }
+
+    /** Lädt alle Paketscheine (neueste zuerst) über die Ajax-Liste des Portals. */
+    function fetchPortalParcels(options) {
+        if (knsImportParcelsPromise) return knsImportParcelsPromise;
+        const opts = options || {};
+        const maxPages = Number(opts.maxPages) > 0 ? Number(opts.maxPages) : KNS_EI_PARCEL_MAX_PAGES;
+        const task = (async () => {
+            const collected = [];
+            const seen = new Set();
+            for (let page = 1; page <= maxPages; page += 1) {
+                const html = await knsPortalPost(KNS_EI_PARCEL_ENDPOINT, {
+                    aktion: 'getpaketscheine',
+                    search: '',
+                    sort: 'datum_desc',
+                    page: String(page)
+                });
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const parcels = parsePortalParcels(doc);
+                parcels.forEach((parcel) => {
+                    const key = `${parcel.trackingNumber}|${parcel.dataid}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    collected.push(parcel);
+                });
+                const lastPage = parsePortalParcelLastPage(doc);
+                if (!parcels.length || page >= lastPage) break;
+            }
+            knsImportParcels = collected;
+            return collected;
+        })();
+        knsImportParcelsPromise = task;
+        const cleanup = () => {
+            if (knsImportParcelsPromise === task) knsImportParcelsPromise = null;
+        };
+        task.then(cleanup, cleanup);
+        return task;
+    }
+
+    /** Liest eine Verkaufszeile der eBay-Import-Tabelle (ohne eigene Zellen). */
+    function readEbayImportRow(row) {
+        if (!row || !row.children) return null;
+        const cells = [];
+        for (const child of row.children) {
+            if (!child || String(child.tagName || '').toUpperCase() !== 'TD') continue;
+            if (child.classList && child.classList.contains('sp-ei-cell')) continue;
+            cells.push(child);
+        }
+        if (cells.length < 5) return null;
+        const readCell = (index) => {
+            const cell = cells[index];
+            if (!cell) return '';
+            const span = cell.querySelector ? cell.querySelector('span[title]') : null;
+            const raw = span ? span.getAttribute('title') : cell.textContent;
+            return String(raw == null ? '' : raw).trim();
+        };
+        let buyer = '';
+        let username = '';
+        const buyerCell = cells[0];
+        if (buyerCell && buyerCell.querySelectorAll) {
+            const spans = Array.from(buyerCell.querySelectorAll('span[title]'));
+            for (const span of spans) {
+                const title = String(span.getAttribute('title') || '');
+                if (!title.includes('::')) continue;
+                const parts = title.split('::').map((part) => part.trim());
+                username = parts[0] || '';
+                buyer = parts[1] || '';
+                break;
+            }
+        }
+        if (!buyer) buyer = readCell(0);
+        return {
+            buyer,
+            username,
+            account: readCell(0),
+            article: readCell(1).replace(/\s+/g, ' '),
+            imported: readCell(2),
+            paid: readCell(3)
+        };
+    }
+
+    /** Findet Kopf- und Daten-Tabelle der eBay-Import-Seite. */
+    function ebayImportContext() {
+        if (typeof document === 'undefined' || !document.querySelectorAll) return null;
+        const tables = Array.from(document.querySelectorAll('table.tblebaydata'));
+        if (!tables.length) return null;
+        let headerTable = null;
+        let bodyTable = null;
+        tables.forEach((table) => {
+            if (!headerTable && table.querySelector && table.querySelector('td.headerrow')) {
+                headerTable = table;
+                return;
+            }
+            if (!bodyTable && table.querySelector
+                && (table.querySelector('a.pakadd') || table.querySelector('a.ebayedit'))) {
+                bodyTable = table;
+            }
+        });
+        if (!bodyTable) return null;
+        const container = (bodyTable.closest && bodyTable.closest('.ajaxgrid')) || bodyTable.parentElement;
+        const anchor = headerTable
+            ? ((headerTable.closest && headerTable.closest('.ajaxgrid')) || headerTable)
+            : container;
+        const host = (anchor && anchor.parentElement) || (container && container.parentElement) || document.body;
+        return { headerTable, bodyTable, container, anchor, host };
+    }
+
+    /** Alle Verkaufszeilen der eBay-Import-Tabelle (ohne Paket-Unterzeilen). */
+    function collectEbayImportRows(bodyTable) {
+        const rows = [];
+        if (!bodyTable || typeof bodyTable.querySelectorAll !== 'function') return rows;
+        Array.from(bodyTable.querySelectorAll('tr')).forEach((row) => {
+            if (row.classList && (row.classList.contains('ebaypakdatarow')
+                || row.classList.contains('ebaypakheader'))) return;
+            const hasAction = row.querySelector
+                && (row.querySelector('a.pakadd') || row.querySelector('a.ebayedit'));
+            if (!hasAction) return;
+            if (!readEbayImportRow(row)) return;
+            rows.push(row);
+        });
+        return rows;
+    }
+
+    /** Ordnet einer Verkaufszeile den passenden Paketschein zu (Empfängername). */
+    function matchImportParcels(parcels, info) {
+        const list = Array.isArray(parcels) ? parcels : [];
+        const target = normalizeRecipientName(info && (info.buyer || info.account));
+        if (!target) return { parcel: null, matches: [] };
+        const exact = list.filter((parcel) =>
+            parcel && normalizeRecipientName(parcel.recipient) === target);
+        if (exact.length) return { parcel: exact[0], matches: exact };
+        const fuzzy = list.filter((parcel) =>
+            parcel && isFuzzyNameMatch(target, normalizeRecipientName(parcel.recipient)));
+        if (fuzzy.length) return { parcel: fuzzy[0], matches: fuzzy };
+        return { parcel: null, matches: [] };
+    }
+
+    function readEbayImportHiddenCols() {
+        if (knsImportHiddenCols) return knsImportHiddenCols;
+        const set = new Set();
+        try {
+            if (typeof localStorage !== 'undefined' && localStorage) {
+                const raw = localStorage.getItem(KNS_EI_HIDDEN_COLS_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) {
+                        parsed.forEach((key) => {
+                            if (KNS_EI_COLUMN_KEYS.includes(key)) set.add(key);
+                        });
+                    }
+                }
+            }
+        } catch (err) {
+            // Ungültige oder nicht verfügbare Speicherung ignorieren
+        }
+        knsImportHiddenCols = set;
+        return set;
+    }
+
+    function isEbayImportColumnHidden(key) {
+        return readEbayImportHiddenCols().has(key);
+    }
+
+    function setEbayImportColumnHidden(key, hidden) {
+        if (!KNS_EI_COLUMN_KEYS.includes(key)) return;
+        const set = readEbayImportHiddenCols();
+        if (hidden) set.add(key);
+        else set.delete(key);
+        try {
+            if (typeof localStorage !== 'undefined' && localStorage) {
+                localStorage.setItem(KNS_EI_HIDDEN_COLS_KEY, JSON.stringify(Array.from(set)));
+            }
+        } catch (err) {
+            // Speicherung optional
+        }
+        applyEbayImportHiddenColumns();
+        applyEbayImportFilterAndSort();
+    }
+
+    function applyEbayImportHiddenColumns() {
+        const set = readEbayImportHiddenCols();
+        KNS_EI_COLUMN_KEYS.forEach((key) => {
+            const hidden = set.has(key);
+            Array.from(document.querySelectorAll(`.sp-ei-col-${key}`)).forEach((cell) => {
+                knsSetClassFlag(cell, 'sp-ei-col-hidden', hidden);
+            });
+        });
+        Array.from(document.querySelectorAll('.sp-ei-col-toggle')).forEach((checkbox) => {
+            const key = checkbox.dataset ? checkbox.dataset.column : '';
+            if (!key) return;
+            const checked = !set.has(key);
+            if (checkbox.checked !== checked) checkbox.checked = checked;
+        });
+    }
+
+    function ebayImportParcelPdfUrl(dataid) {
+        return `../popups/showdata.aspx?type=pakete&dataid=${dataid}`;
+    }
+
+    function renderEbayImportTrackingCell(cell, parcel) {
+        cell.textContent = '';
+        if (!parcel) {
+            cell.appendChild(knsCreate('span', { className: 'sp-ei-empty', text: '–' }));
+            cell.title = 'Kein Paketschein zu diesem Verkauf gefunden';
+            return;
+        }
+        const number = knsCreate('span', {
+            className: 'sp-ei-tracking-num',
+            text: parcel.trackingNumber
+        });
+        number.title = parcel.trackingNumber;
+        cell.appendChild(number);
+        const carrier = detectCarrierFromTracking(parcel.trackingNumber);
+        if (carrier) {
+            const label = document.createElement('span');
+            label.className = 'sp-ei-carrier';
+            label.textContent = carrier;
+            cell.appendChild(label);
+        }
+        const copy = knsCreate('button', {
+            type: 'button',
+            className: 'sp-ei-copy',
+            text: '📋',
+            title: `Sendungsnummer ${parcel.trackingNumber} kopieren`
+        });
+        copy.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            if (event && event.stopPropagation) event.stopPropagation();
+            try {
+                if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                    navigator.clipboard.writeText(parcel.trackingNumber)
+                        .then(() => showToast(`Sendungsnummer ${parcel.trackingNumber} kopiert!`, 'success', 2000))
+                        .catch(() => showToast('Kopieren fehlgeschlagen', 'warn', 2000));
+                }
+            } catch (err) {
+                showToast('Kopieren fehlgeschlagen', 'warn', 2000);
+            }
+        });
+        cell.appendChild(copy);
+        cell.title = `Sendungsnummer ${parcel.trackingNumber}${carrier ? ` (${carrier})` : ''}`;
+    }
+
+    function renderEbayImportDateCell(cell, parcel) {
+        cell.textContent = '';
+        const value = parcel && parcel.date ? parcel.date : '–';
+        cell.appendChild(knsCreate('span', {
+            className: parcel && parcel.date ? 'sp-ei-date-value' : 'sp-ei-empty',
+            text: value
+        }));
+        cell.title = parcel && parcel.date ? `Paketschein vom ${parcel.date}` : 'Kein Paketschein vorhanden';
+    }
+
+    function renderEbayImportWeightCell(cell, parcel) {
+        cell.textContent = '';
+        const raw = parcel && parcel.weight ? String(parcel.weight).trim() : '';
+        const value = raw ? (/[a-zA-Z]/.test(raw) ? raw : `${raw} kg`) : '–';
+        cell.appendChild(knsCreate('span', {
+            className: raw ? 'sp-ei-weight-value' : 'sp-ei-empty',
+            text: value
+        }));
+        cell.title = raw ? `Gewicht: ${value}` : 'Kein Paketschein vorhanden';
+    }
+
+    function renderEbayImportPdfCell(cell, parcel, reported, shipped) {
+        cell.textContent = '';
+        if (!parcel) {
+            cell.appendChild(knsCreate('span', { className: 'sp-ei-empty', text: '–' }));
+            cell.title = 'Kein Paketschein vorhanden';
+            return;
+        }
+        let badgeClass = 'sp-ei-status sp-ei-status-open';
+        let badgeText = 'offen';
+        let badgeTitle = 'Paketschein vorhanden, noch nicht an eBay gemeldet';
+        if (reported) {
+            badgeClass = 'sp-ei-status sp-ei-status-reported sp-ebay-reported-badge';
+            badgeText = '✓ Gemeldet';
+            badgeTitle = [
+                'An eBay gemeldet',
+                reported.reportedAt ? `Datum: ${formatKnsDate(reported.reportedAt)}` : '',
+                `Order-ID: ${reported.orderId || '–'}`
+            ].filter(Boolean).join(' · ');
+        } else if (shipped) {
+            badgeClass = 'sp-ei-status sp-ei-status-shipped';
+            badgeText = '✓ Verschickt';
+            badgeTitle = 'Lokal als verschickt markiert';
+        }
+        const badge = knsCreate('span', { className: badgeClass, text: badgeText });
+        badge.title = badgeTitle;
+        cell.appendChild(badge);
+
+        if (!parcel.dataid) return;
+        const pdfUrl = ebayImportParcelPdfUrl(parcel.dataid);
+        const actions = knsCreate('span', { className: 'sp-ei-pdf-actions' });
+        const open = document.createElement('a');
+        open.className = 'sp-ei-pdf-open';
+        open.setAttribute('href', pdfUrl);
+        open.setAttribute('target', '_blank');
+        open.setAttribute('rel', 'noopener noreferrer');
+        open.textContent = 'PDF';
+        open.title = 'Paketschein-PDF öffnen';
+        actions.appendChild(open);
+
+        const parcelArg = {
+            trackingNumber: parcel.trackingNumber,
+            date: parcel.date,
+            sender: parcel.sender,
+            recipient: parcel.recipient,
+            weight: parcel.weight,
+            dataid: parcel.dataid
+        };
+        if (typeof printLabelDirect === 'function') {
+            const printBtn = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ei-pdf-print',
+                text: '🖨️',
+                title: 'Paketschein drucken (A4 zentriert)'
+            });
+            printBtn.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                printLabelDirect(pdfUrl, parcel.dataid, 'a4_centered', { parcel: parcelArg });
+            });
+            actions.appendChild(printBtn);
+        }
+        if (typeof downloadLabelProcessed === 'function') {
+            const a4 = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ei-pdf-a4',
+                text: 'A4',
+                title: 'Paketschein als A4-PDF herunterladen'
+            });
+            a4.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                downloadLabelProcessed(pdfUrl, parcel.dataid, 'a4_centered', { parcel: parcelArg });
+            });
+            const a6 = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ei-pdf-a6',
+                text: 'A6',
+                title: 'Paketschein als A6-Etikett herunterladen'
+            });
+            a6.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                downloadLabelProcessed(pdfUrl, parcel.dataid, 'a6_label', { parcel: parcelArg });
+            });
+            actions.appendChild(a4);
+            actions.appendChild(a6);
+        }
+        cell.appendChild(actions);
+        cell.title = `Paketschein ${parcel.trackingNumber}`;
+    }
+
+    /** Spaltenbreiten der eBay-Import-Tabelle an die Spaltenklassen anpassen. */
+    function applyEbayImportWidths(table) {
+        if (!table || typeof table.querySelectorAll !== 'function') return;
+        Array.from(table.querySelectorAll('tr')).forEach((row) => {
+            const cells = Array.from(row.children || [])
+                .filter((cell) => cell && (String(cell.tagName).toUpperCase() === 'TD'
+                    || String(cell.tagName).toUpperCase() === 'TH'));
+            cells.forEach((cell) => {
+                if (!cell.classList) return;
+                let key = '';
+                for (const column of KNS_EI_COLUMNS) {
+                    if (cell.classList.contains(`sp-ei-col-${column.key}`)) {
+                        key = column.key;
+                        break;
+                    }
+                }
+                if (!key) return;
+                const def = KNS_EI_COLUMNS.find((column) => column.key === key);
+                const width = `${def.width}%`;
+                if (cell.style && cell.style.width !== width) cell.style.width = width;
+                if (typeof cell.removeAttribute === 'function' && cell.getAttribute
+                    && cell.getAttribute('width')) {
+                    cell.removeAttribute('width');
+                }
+            });
+        });
+    }
+
+    /** Ergänzt eine Verkaufszeile um Paketschein-Spalten (idempotent). */
+    function decorateEbayImportRow(row, parcels, index) {
+        if (!row || !row.children) return;
+        const previous = row.__spEbayImportMeta || null;
+        const info = readEbayImportRow(row);
+        if (!info) return;
+        const match = matchImportParcels(parcels, info);
+        const parcel = match.parcel;
+
+        const portalCells = Array.from(row.children).filter((cell) => cell
+            && String(cell.tagName).toUpperCase() === 'TD'
+            && !(cell.classList && cell.classList.contains('sp-ei-cell')));
+        if (portalCells.length < 5) return;
+        const actionCell = portalCells[portalCells.length - 1];
+        portalCells.forEach((cell, cellIndex) => {
+            let key = '';
+            if (cellIndex < 4) key = KNS_EI_COLUMNS[cellIndex].key;
+            else if (cellIndex === portalCells.length - 1) key = 'actions';
+            if (key) knsSetClassFlag(cell, `sp-ei-col-${key}`, true);
+        });
+
+        const inserted = {};
+        KNS_EI_INSERTED_KEYS.forEach((key) => {
+            let cell = row.querySelector(`.sp-ei-cell.sp-ei-col-${key}`);
+            if (!cell) {
+                cell = document.createElement('td');
+                cell.className = `sp-ei-cell sp-ei-col-${key}`;
+                row.insertBefore(cell, actionCell);
+            }
+            inserted[key] = cell;
+        });
+
+        const reported = parcel ? knsReportedEntry(parcel.trackingNumber) : null;
+        const shipped = parcel ? knsShippedHas(parcel.trackingNumber) : false;
+        const signature = [
+            parcel ? [parcel.trackingNumber, parcel.date, parcel.weight, parcel.dataid].join('~') : 'none',
+            reported ? `r:${reported.reportedAt || ''}:${reported.orderId || ''}` : '',
+            shipped ? 's' : ''
+        ].join('|');
+
+        const originalIndex = previous && Number.isFinite(previous.originalIndex)
+            ? previous.originalIndex : index;
+        const sortTime = (parcel ? parseKnsDateTime(parcel.date) : 0)
+            || parseKnsDateTime(info.paid)
+            || parseKnsDateTime(info.imported);
+        row.__spEbayImportMeta = {
+            originalIndex,
+            info,
+            parcel,
+            hasParcel: Boolean(parcel),
+            sortTime,
+            searchText: [
+                info.buyer,
+                info.account,
+                info.article,
+                parcel ? parcel.trackingNumber : '',
+                parcel ? parcel.recipient : ''
+            ].join(' ').toLowerCase()
+        };
+
+        if (row.dataset && row.dataset.spEiSignature === signature) return;
+        if (row.dataset) row.dataset.spEiSignature = signature;
+        renderEbayImportTrackingCell(inserted.tracking, parcel);
+        renderEbayImportDateCell(inserted.date, parcel);
+        renderEbayImportWeightCell(inserted.weight, parcel);
+        renderEbayImportPdfCell(inserted.pdf, parcel, reported, shipped);
+    }
+
+    /** Kopfzeile der eBay-Import-Tabelle um die Paketschein-Spalten erweitern. */
+    function decorateEbayImportHeader(headerTable) {
+        if (!headerTable) return;
+        const headerRow = headerTable.querySelector('tr');
+        if (!headerRow) return;
+        const portalCells = Array.from(headerRow.children || []).filter((cell) => cell
+            && (String(cell.tagName).toUpperCase() === 'TD' || String(cell.tagName).toUpperCase() === 'TH')
+            && !(cell.classList && cell.classList.contains('sp-ei-cell')));
+        if (!portalCells.length) return;
+        const template = portalCells[0] || null;
+        const templateClassName = template ? String(template.className || '') : '';
+        portalCells.forEach((cell, cellIndex) => {
+            let key = '';
+            if (cellIndex < 4) key = KNS_EI_COLUMNS[cellIndex].key;
+            else if (cellIndex === portalCells.length - 1) key = 'actions';
+            if (key) knsSetClassFlag(cell, `sp-ei-col-${key}`, true);
+        });
+        const lastPortal = portalCells[portalCells.length - 1];
+        KNS_EI_INSERTED_KEYS.forEach((key) => {
+            let headerCell = headerRow.querySelector(`.sp-ei-cell.sp-ei-col-${key}`);
+            const def = KNS_EI_COLUMNS.find((column) => column.key === key);
+            if (!headerCell) {
+                headerCell = document.createElement('td');
+                if (templateClassName) headerCell.className = templateClassName;
+                headerCell.classList.add('sp-ei-cell');
+                headerCell.classList.add('sp-ei-header');
+                headerCell.classList.add(`sp-ei-col-${key}`);
+                headerCell.textContent = def ? def.label : key;
+                if (lastPortal && lastPortal.parentElement === headerRow) {
+                    headerRow.insertBefore(headerCell, lastPortal);
+                } else {
+                    headerRow.appendChild(headerCell);
+                }
+            }
+            headerCell.title = def ? def.label : key;
+        });
+    }
+
+    function decorateEbayImportTable(ctx) {
+        if (!ctx || !ctx.bodyTable) return;
+        const parcels = knsImportParcels || [];
+        const rows = collectEbayImportRows(ctx.bodyTable);
+        rows.forEach((row, index) => decorateEbayImportRow(row, parcels, index));
+        if (ctx.headerTable) decorateEbayImportHeader(ctx.headerTable);
+        applyEbayImportWidths(ctx.bodyTable);
+        if (ctx.headerTable) applyEbayImportWidths(ctx.headerTable);
+        applyEbayImportHiddenColumns();
+    }
+
+    function updateEbayImportInfo() {
+        const info = document.querySelector('.sp-ei-info');
+        if (!info) return;
+        const ctx = ebayImportContext();
+        const rows = ctx && ctx.bodyTable ? collectEbayImportRows(ctx.bodyTable) : [];
+        let withParcel = 0;
+        let visible = 0;
+        rows.forEach((row) => {
+            const meta = row.__spEbayImportMeta || {};
+            if (meta.hasParcel) withParcel += 1;
+            if (!(row.classList && row.classList.contains('sp-ei-row-hidden'))) visible += 1;
+        });
+        let text;
+        if (knsImportParcelsError) text = `⚠ Paketscheine: ${knsImportParcelsError}`;
+        else if (!knsImportParcels) text = '📦 Paketscheine werden geladen …';
+        else text = `📦 ${withParcel} von ${rows.length} Verkäufen mit Paketschein · ${visible} sichtbar`;
+        knsSetText(info, text);
+    }
+
+    /** Filter (Suche, Paketschein-Status) und Sortierung auf die Tabelle anwenden. */
+    function applyEbayImportFilterAndSort() {
+        const ctx = ebayImportContext();
+        if (!ctx || !ctx.bodyTable) return;
+        const rows = collectEbayImportRows(ctx.bodyTable);
+        const state = knsImportFilterState;
+        const search = String(state.search || '').trim().toLowerCase();
+        const status = String(state.status || '');
+        const sort = String(state.sort || 'standard');
+
+        rows.forEach((row) => {
+            const meta = row.__spEbayImportMeta || {};
+            let visible = true;
+            if (search && !(meta.searchText || '').includes(search)) visible = false;
+            if (visible && status === 'parcel' && !meta.hasParcel) visible = false;
+            if (visible && status === 'noparcel' && meta.hasParcel) visible = false;
+            knsSetClassFlag(row, 'sp-ei-row-hidden', !visible);
+        });
+
+        const parent = rows.length ? rows[0].parentElement : null;
+        if (parent && typeof parent.appendChild === 'function') {
+            const ordered = rows.slice().sort((a, b) => {
+                const metaA = a.__spEbayImportMeta || {};
+                const metaB = b.__spEbayImportMeta || {};
+                if (sort === 'newest') {
+                    const diff = (metaB.sortTime || 0) - (metaA.sortTime || 0);
+                    if (diff !== 0) return diff;
+                }
+                return (metaA.originalIndex || 0) - (metaB.originalIndex || 0);
+            });
+            const unchanged = rows.every((row, index) => ordered[index] === row);
+            if (!unchanged) {
+                // Zeilen samt direkt folgender Paket-Unterzeilen bewegen
+                const groups = new Map();
+                const children = Array.from(parent.children || []);
+                let currentSale = null;
+                children.forEach((child) => {
+                    if (rows.includes(child)) {
+                        currentSale = child;
+                        groups.set(child, [child]);
+                    } else if (currentSale && String(child.tagName || '').toUpperCase() === 'TR') {
+                        groups.get(currentSale).push(child);
+                    } else {
+                        currentSale = null;
+                    }
+                });
+                ordered.forEach((row) => {
+                    (groups.get(row) || [row]).forEach((node) => parent.appendChild(node));
+                });
+            }
+        }
+        updateEbayImportInfo();
+    }
+
+    function ensureEbayImportStyle() {
+        if (document.getElementById('sp-ebay-import-style')) return;
+        if (!document.head) return;
+        const style = document.createElement('style');
+        style.id = 'sp-ebay-import-style';
+        style.textContent = `
+            #sp-ebay-import-bar {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 6px;
+                margin: 0 0 8px 0;
+                padding: 6px 8px;
+                background: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                font-size: 12px;
+            }
+            #sp-ebay-import-bar .sp-ei-info {
+                margin-right: auto;
+                font-weight: 700;
+                color: #334155;
+                white-space: nowrap;
+            }
+            #sp-ebay-import-bar input.sp-ei-search {
+                flex: 0 1 200px;
+                min-width: 120px;
+                padding: 4px 8px;
+                border: 1px solid #cbd5e1;
+                border-radius: 4px;
+                font-size: 12px;
+            }
+            #sp-ebay-import-bar select.sp-ei-select {
+                padding: 4px 6px;
+                border: 1px solid #cbd5e1;
+                border-radius: 4px;
+                font-size: 12px;
+                background: #fff;
+                color: #334155;
+            }
+            #sp-ebay-import-bar button.sp-ei-btn {
+                background: #fff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: 4px;
+                padding: 4px 8px;
+                font-size: 11px;
+                font-weight: 600;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            #sp-ebay-import-bar button.sp-ei-btn:hover { background: #f1f5f9; }
+            .sp-ei-columns { position: relative; display: inline-block; }
+            .sp-ei-columns-panel {
+                display: none;
+                position: absolute;
+                right: 0;
+                top: calc(100% + 4px);
+                z-index: 50;
+                min-width: 170px;
+                padding: 8px;
+                background: #fff;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+            }
+            .sp-ei-columns-panel.sp-ei-open { display: block; }
+            .sp-ei-columns-panel label {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                padding: 3px 2px;
+                font-size: 12px;
+                color: #334155;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .sp-ei-col-hidden { display: none !important; }
+            .sp-ei-row-hidden { display: none !important; }
+            .sp-ebay-scroll {
+                max-height: 60vh;
+                overflow-y: auto;
+                overflow-x: auto;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                background: #fff;
+            }
+            .sp-ebay-scroll table.tblebaydata { font-size: 12px; }
+            .sp-ebay-scroll table.tblebaydata td { padding-top: 3px; padding-bottom: 3px; }
+            table.tblebaydata.sp-ei-table { table-layout: fixed; width: 100%; }
+            table.tblebaydata td.sp-ei-cell {
+                white-space: nowrap;
+                vertical-align: middle;
+                font-size: 12px;
+                color: #334155;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            table.tblebaydata .sp-ei-tracking-num {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 11px;
+            }
+            table.tblebaydata .sp-ei-carrier {
+                margin-left: 4px;
+                font-size: 10px;
+                font-weight: 700;
+                color: #475569;
+            }
+            table.tblebaydata button.sp-ei-copy {
+                margin-left: 4px;
+                padding: 1px 4px;
+                font-size: 11px;
+                background: #f1f5f9;
+                border: 1px solid #cbd5e1;
+                border-radius: 4px;
+                cursor: pointer;
+                vertical-align: middle;
+            }
+            table.tblebaydata .sp-ei-status {
+                display: inline-block;
+                padding: 1px 6px;
+                border-radius: 999px;
+                font-size: 10.5px;
+                font-weight: 700;
+                background: #e2e8f0;
+                color: #334155;
+                white-space: nowrap;
+                vertical-align: middle;
+            }
+            table.tblebaydata .sp-ei-status.sp-ei-status-reported { background: #dcfce7; color: #166534; }
+            table.tblebaydata .sp-ei-status.sp-ei-status-shipped { background: #e0e7ff; color: #3730a3; }
+            table.tblebaydata .sp-ei-status.sp-ei-status-open { background: #fef3c7; color: #92400e; }
+            table.tblebaydata .sp-ei-pdf-actions {
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                margin-left: 4px;
+                vertical-align: middle;
+            }
+            table.tblebaydata .sp-ei-pdf-actions > a,
+            table.tblebaydata .sp-ei-pdf-actions > button {
+                padding: 1px 5px;
+                font-size: 10.5px;
+                line-height: 1.35;
+                border-radius: 4px;
+                border: 1px solid #cbd5e1;
+                background: #fff;
+                color: #334155;
+                text-decoration: none;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            table.tblebaydata .sp-ei-pdf-actions > .sp-ei-pdf-open {
+                background: #e8eeff;
+                border-color: #bfdbfe;
+                color: #1e40af;
+                font-weight: 700;
+            }
+            table.tblebaydata .sp-ei-pdf-actions > .sp-ei-pdf-print {
+                background: #059669;
+                border-color: #059669;
+                color: #ffffff;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    function ensureEbayImportScrollBox(ctx) {
+        if (!ctx || !ctx.bodyTable) return null;
+        let box = ctx.container;
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'sp-ebay-scroll';
+            if (ctx.bodyTable.parentElement) {
+                ctx.bodyTable.parentElement.insertBefore(box, ctx.bodyTable);
+                box.appendChild(ctx.bodyTable);
+            }
+            ctx.container = box;
+            ctx.anchor = box;
+            ctx.host = box.parentElement || document.body;
+        }
+        knsSetClassFlag(box, 'sp-ebay-scroll', true);
+        return box;
+    }
+
+    function ensureEbayImportBar(ctx) {
+        const existing = document.getElementById('sp-ebay-import-bar');
+        if (existing) return existing;
+        if (!ctx || !ctx.anchor || !ctx.anchor.parentElement) return null;
+
+        const bar = knsCreate('div', { id: 'sp-ebay-import-bar', className: 'sp-ebay-import-bar' });
+        const info = knsCreate('span', { className: 'sp-ei-info', text: '📦 Paketscheine werden geladen …' });
+        bar.appendChild(info);
+
+        const search = knsCreate('input', {
+            id: 'sp-ei-search',
+            type: 'search',
+            className: 'sp-ei-search',
+            title: 'Tabelle filtern (Käufer, Artikel, Sendungsnummer)'
+        });
+        search.setAttribute('placeholder', 'Filtern …');
+        search.addEventListener('input', () => {
+            knsImportFilterState.search = String(search.value || '');
+            applyEbayImportFilterAndSort();
+        });
+        search.addEventListener('change', () => {
+            knsImportFilterState.search = String(search.value || '');
+            applyEbayImportFilterAndSort();
+        });
+        bar.appendChild(search);
+
+        const status = knsCreate('select', {
+            id: 'sp-ei-status',
+            className: 'sp-ei-select',
+            title: 'Nach Paketschein-Status filtern'
+        });
+        [
+            { value: '', label: 'Alle Verkäufe' },
+            { value: 'parcel', label: 'Mit Paketschein' },
+            { value: 'noparcel', label: 'Ohne Paketschein' }
+        ].forEach((entry) => {
+            const option = knsCreate('option', {
+                value: entry.value,
+                text: entry.label,
+                selected: knsImportFilterState.status === entry.value
+            });
+            status.appendChild(option);
+        });
+        status.value = knsImportFilterState.status;
+        status.addEventListener('change', () => {
+            knsImportFilterState.status = String(status.value || '');
+            applyEbayImportFilterAndSort();
+        });
+        bar.appendChild(status);
+
+        const sort = knsCreate('select', {
+            id: 'sp-ei-sort',
+            className: 'sp-ei-select',
+            title: 'Sortierung der Tabelle'
+        });
+        [
+            { value: 'standard', label: 'Standard' },
+            { value: 'newest', label: 'Neueste zuerst' }
+        ].forEach((entry) => {
+            const option = knsCreate('option', {
+                value: entry.value,
+                text: entry.label,
+                selected: knsImportFilterState.sort === entry.value
+            });
+            sort.appendChild(option);
+        });
+        sort.value = knsImportFilterState.sort;
+        sort.addEventListener('change', () => {
+            knsImportFilterState.sort = String(sort.value || 'standard');
+            applyEbayImportFilterAndSort();
+        });
+        bar.appendChild(sort);
+
+        const columnsWrap = knsCreate('span', { className: 'sp-ei-columns' });
+        const columnsBtn = knsCreate('button', {
+            id: 'sp-ei-columns-btn',
+            type: 'button',
+            className: 'sp-ei-btn',
+            text: 'Spalten',
+            title: 'Spalten ein- und ausblenden'
+        });
+        const panel = knsCreate('div', { id: 'sp-ei-columns-panel', className: 'sp-ei-columns-panel' });
+        columnsBtn.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            panel.classList.toggle('sp-ei-open');
+        });
+        KNS_EI_COLUMNS.filter((column) => column.key !== 'actions').forEach((column) => {
+            const label = document.createElement('label');
+            const checkbox = knsCreate('input', {
+                type: 'checkbox',
+                className: `sp-ei-col-toggle sp-ei-col-toggle-${column.key}`,
+                checked: !isEbayImportColumnHidden(column.key)
+            });
+            checkbox.dataset.column = column.key;
+            checkbox.addEventListener('change', () => {
+                setEbayImportColumnHidden(column.key, !checkbox.checked);
+            });
+            label.appendChild(checkbox);
+            const text = document.createElement('span');
+            text.textContent = column.label || column.key;
+            label.appendChild(text);
+            panel.appendChild(label);
+        });
+        columnsWrap.appendChild(columnsBtn);
+        columnsWrap.appendChild(panel);
+        bar.appendChild(columnsWrap);
+
+        const refresh = knsCreate('button', {
+            id: 'sp-ei-refresh',
+            type: 'button',
+            className: 'sp-ei-btn',
+            text: '⟳ Paketscheine',
+            title: 'Paketscheine aus dem Portal neu laden'
+        });
+        refresh.addEventListener('click', (event) => {
+            if (event && event.preventDefault) event.preventDefault();
+            reloadEbayImportParcels();
+        });
+        bar.appendChild(refresh);
+
+        ctx.anchor.parentElement.insertBefore(bar, ctx.anchor);
+        return bar;
+    }
+
+    function refreshEbayImportTable() {
+        if (!currentPath || !currentPath.includes('ebayimport')) return;
+        const ctx = ebayImportContext();
+        if (!ctx) return;
+        ensureEbayImportStyle();
+        ensureEbayImportScrollBox(ctx);
+        knsSetClassFlag(ctx.bodyTable, 'sp-ei-table', true);
+        if (ctx.headerTable) knsSetClassFlag(ctx.headerTable, 'sp-ei-table', true);
+        ensureEbayImportBar(ctx);
+        decorateEbayImportTable(ctx);
+        applyEbayImportFilterAndSort();
+    }
+
+    function startEbayImportParcelFetch() {
+        if (knsImportParcelsRequested) return;
+        knsImportParcelsRequested = true;
+        knsImportParcelsError = '';
+        updateEbayImportInfo();
+        fetchPortalParcels().then((parcels) => {
+            knsImportParcels = parcels;
+            refreshEbayImportTable();
+        }).catch((error) => {
+            knsImportParcelsRequested = false;
+            knsImportParcelsError = error && error.message ? error.message : String(error);
+            refreshEbayImportTable();
+        });
+    }
+
+    function reloadEbayImportParcels() {
+        knsImportParcels = null;
+        knsImportParcelsRequested = false;
+        knsImportParcelsError = '';
+        const ctx = ebayImportContext();
+        if (ctx && ctx.bodyTable) {
+            collectEbayImportRows(ctx.bodyTable).forEach((row) => {
+                if (row.dataset) delete row.dataset.spEiSignature;
+            });
+        }
+        updateEbayImportInfo();
+        startEbayImportParcelFetch();
+    }
+
+    function setupEbayImportTable() {
+        if (isIframe) return;
+        if (!currentPath || !currentPath.includes('ebayimport')) return;
+        const ctx = ebayImportContext();
+        if (!ctx || !ctx.bodyTable) return;
+
+        ensureEbayImportStyle();
+        ensureEbayImportScrollBox(ctx);
+        knsSetClassFlag(ctx.bodyTable, 'sp-ei-table', true);
+        if (ctx.headerTable) knsSetClassFlag(ctx.headerTable, 'sp-ei-table', true);
+        ensureEbayImportBar(ctx);
+        decorateEbayImportTable(ctx);
+        applyEbayImportFilterAndSort();
+        loadEbayReportedBadges();
+        loadEbayShipped();
+
+        if (knsImportParcels === null && !knsImportParcelsRequested) {
+            startEbayImportParcelFetch();
         }
     }
 
@@ -5020,6 +6083,7 @@
         setupRemovePhoneSidebar();
         setupCopyTools();
         setupEbayReporting();
+        setupEbayImportTable();
         setupAutoCheckout();
         setupQualityOfLife();
         setupControlPanel();
