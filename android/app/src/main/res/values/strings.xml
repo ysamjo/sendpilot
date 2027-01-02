@@ -3,6 +3,5 @@
     <string name="app_name">SendPilot</string>
     <string name="tab_ebay">eBay-Import</string>
     <string name="tab_label">Paketschein</string>
-    <string name="tab_mine">Meine Paketscheine</string>
     <string name="action_refresh">Aktualisieren</string>
 </resources>

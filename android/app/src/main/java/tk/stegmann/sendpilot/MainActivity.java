@@ -49,10 +49,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * SendPilot für Android – mobile Ansicht der drei Klick-n-Schick-Bereiche:
- *  1. eBay-Import        (/portal/ebayimport)
+ * SendPilot für Android – mobile Ansicht der zwei Klick-n-Schick-Bereiche:
+ *  1. eBay-Import        (/portal/ebayimport, inkl. Paketschein-Daten)
  *  2. Paketschein        (/portal/paketschein/paketversand)
- *  3. Meine Paketscheine (/portal/meinklicknschick/meinepaketscheine)
  *
  * Eine einzelne WebView lädt die Portalseiten mit mobile.css sowie denselben
  * Content-Scripts wie die Chrome-Extension (bridge.js, pdf-lib, klick-n-schick.js).
@@ -65,18 +64,15 @@ public final class MainActivity extends ComponentActivity {
 
     private static final String[] TAB_PATHS = {
         "/portal/ebayimport",
-        "/portal/paketschein/paketversand",
-        "/portal/meinklicknschick/meinepaketscheine"
+        "/portal/paketschein/paketversand"
     };
     private static final String[] TAB_TITLES = {
         "eBay-Import",
-        "Paketschein erstellen",
-        "Meine Paketscheine"
+        "Paketschein erstellen"
     };
     private static final String[] TAB_SUBTITLES = {
-        "Verkäufe aus eBay ins Portal holen",
-        "Maße und Paketklasse vorausgefüllt",
-        "Drucken, Status prüfen, verwalten"
+        "Verkäufe aus eBay inkl. Paketscheinen",
+        "Maße und Paketklasse vorausgefüllt"
     };
     private static final String[] DEEP_LINK_KEYS = {
         "laenge", "breite", "hoehe", "gewicht", "anzahl"
@@ -128,8 +124,7 @@ public final class MainActivity extends ComponentActivity {
 
         tabViews = new View[] {
             findViewById(R.id.tab_ebay),
-            findViewById(R.id.tab_label),
-            findViewById(R.id.tab_mine)
+            findViewById(R.id.tab_label)
         };
         for (int i = 0; i < tabViews.length; i++) {
             final int index = i;
