@@ -877,7 +877,8 @@ html body #sp-ebay-batch-bar {
 html body #sp-ebay-batch-bar .sp-ebay-batch-info,
 html body #sp-ebay-batch-bar #sp-ebay-batch-open,
 html body #sp-ebay-batch-bar #sp-ebay-batch-print-report,
-html body .sp-ebay-row-btn {
+html body .sp-ebay-row-btn,
+html body .sp-ei-report {
     display: none !important;
 }
 

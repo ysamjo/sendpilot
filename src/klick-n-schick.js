@@ -2638,11 +2638,11 @@
         return parcels;
     }
 
-    function ensureEbayBatchBar() {
+    function ensureEbayBatchBar(anchorTable, anchorNode) {
         const existing = document.getElementById('sp-ebay-batch-bar');
         if (existing) return existing;
-        const firstLink = document.querySelector('a.openpdf[dataid]');
-        if (!firstLink) return null;
+        const firstLink = anchorTable ? null : document.querySelector('a.openpdf[dataid]');
+        if (!anchorTable && !firstLink) return null;
 
         const bar = knsCreate('div', { id: 'sp-ebay-batch-bar', className: 'sp-ebay-batch-bar' });
         const info = knsCreate('span', { className: 'sp-ebay-batch-info', text: '📦 eBay-Reporting' });
@@ -2708,7 +2708,11 @@
         bar.appendChild(printReportButton);
         bar.appendChild(downloadButton);
 
-        const table = firstLink.closest('table');
+        if (anchorNode && anchorNode.parentElement) {
+            anchorNode.parentElement.insertBefore(bar, anchorNode);
+            return bar;
+        }
+        const table = anchorTable || (firstLink && firstLink.closest ? firstLink.closest('table') : null);
         if (table && table.parentElement) {
             table.parentElement.insertBefore(bar, table);
         } else {
@@ -3865,7 +3869,7 @@
             }
         }
 
-        const parcels = collectEbayParcels().filter((parcel) => {
+        const parcels = collectPageEbayParcels().filter((parcel) => {
             if (printedSet && !printedSet.has(parcel.trackingNumber)) return false;
             if (focusTracking) return parcel.trackingNumber === focusTracking;
             // Lokal als verschickt markiert: kein Melde-/Matching-Vorschlag mehr.
@@ -4250,7 +4254,7 @@
      * mehr auf. Die Markierung ist lokal und lässt sich pro Zeile aufheben.
      */
     function markAllEbayShipped() {
-        const parcels = collectEbayParcels().filter((parcel) =>
+        const parcels = collectPageEbayParcels().filter((parcel) =>
             !knsReportedHas(knsReportedIndex, parcel.trackingNumber)
             && !knsShippedHas(parcel.trackingNumber));
         if (!parcels.length) {
@@ -4299,7 +4303,7 @@
      */
     function selectNewEbayParcels(reportedIndex) {
         const index = reportedIndex || knsReportedIndex;
-        return collectEbayParcels().filter((parcel) =>
+        return collectPageEbayParcels().filter((parcel) =>
             !knsReportedHas(index, parcel.trackingNumber)
             && !knsShippedHas(parcel.trackingNumber));
     }
@@ -4528,15 +4532,15 @@
     const KNS_EI_PARCEL_ENDPOINT = '/portal/ajax/overviewprovider.aspx';
     const KNS_EI_PARCEL_MAX_PAGES = 12;
     const KNS_EI_COLUMNS = [
-        { key: 'buyer', label: 'Käufer', width: 11 },
-        { key: 'article', label: 'Bezeichnung', width: 28 },
-        { key: 'imported', label: 'Importiert', width: 9 },
-        { key: 'paid', label: 'Bezahlt', width: 9 },
-        { key: 'tracking', label: 'Sendungsnummer', width: 13 },
+        { key: 'buyer', label: 'Käufer', width: 10 },
+        { key: 'article', label: 'Bezeichnung', width: 21 },
+        { key: 'imported', label: 'Importiert', width: 8 },
+        { key: 'paid', label: 'Bezahlt', width: 8 },
+        { key: 'tracking', label: 'Sendungsnummer', width: 17 },
         { key: 'date', label: 'Datum', width: 9 },
         { key: 'weight', label: 'Gewicht', width: 6 },
-        { key: 'pdf', label: 'PDF / Status', width: 11 },
-        { key: 'actions', label: '', width: 4 }
+        { key: 'pdf', label: 'PDF / Status', width: 15 },
+        { key: 'actions', label: '', width: 6 }
     ];
     const KNS_EI_COLUMN_KEYS = KNS_EI_COLUMNS.map((column) => column.key);
     const KNS_EI_INSERTED_KEYS = ['tracking', 'date', 'weight', 'pdf'];
@@ -4548,7 +4552,7 @@
     let knsImportParcelsRequested = false;
     let knsImportParcelsError = '';
     let knsImportHiddenCols = null;
-    const knsImportFilterState = { search: '', status: '', sort: 'standard' };
+    const knsImportFilterState = { search: '', status: '', sort: 'newest' };
 
     function knsSetText(node, value) {
         const next = String(value == null ? '' : value);
@@ -4759,6 +4763,94 @@
         return rows;
     }
 
+    /** Paketscheine der eBay-Import-Tabelle (aus den zugeordneten Verkaufszeilen). */
+    function knsImportSaleParcels() {
+        const ctx = ebayImportContext();
+        if (!ctx || !ctx.bodyTable) return [];
+        const list = [];
+        collectEbayImportRows(ctx.bodyTable).forEach((row) => {
+            const meta = row.__spEbayImportMeta;
+            if (!meta || !meta.parcel) return;
+            const parcel = meta.parcel;
+            list.push({
+                trackingNumber: parcel.trackingNumber,
+                date: parcel.date,
+                sender: parcel.sender,
+                recipient: parcel.recipient,
+                weight: parcel.weight,
+                dataid: parcel.dataid,
+                row,
+                link: null,
+                info: meta.info || null
+            });
+        });
+        return list;
+    }
+
+    /** Alle Paketscheine der aktuellen Seite – Paketscheinliste oder eBay-Import. */
+    function collectPageEbayParcels() {
+        const own = collectEbayParcels();
+        if (own.length) return own;
+        if (currentPath && currentPath.includes('ebayimport')) return knsImportSaleParcels();
+        return own;
+    }
+
+    /** Blendet die doppelte Portal-Suche ("Suchbegriff") auf der Import-Seite aus. */
+    function hidePortalEbayImportSearch() {
+        if (typeof document === 'undefined' || !document.querySelectorAll) return;
+        const bar = document.getElementById('sp-ebay-import-bar');
+        const batchBar = document.getElementById('sp-ebay-batch-bar');
+        const inside = (root, node) => {
+            if (!root || !node) return false;
+            if (typeof root.contains === 'function') return root.contains(node);
+            let current = node;
+            while (current) {
+                if (current === root) return true;
+                current = current.parentElement;
+            }
+            return false;
+        };
+        Array.from(document.querySelectorAll('input')).forEach((input) => {
+            if (inside(bar, input)) return;
+            if (inside(batchBar, input)) return;
+            if (input.closest && (input.closest('#sp-ebay-batch-modal') || input.closest('.sp-ei-columns')))
+                return;
+            const type = String(input.getAttribute('type') || 'text').toLowerCase();
+            if (type !== 'text' && type !== 'search') return;
+            const haystack = [
+                input.getAttribute('placeholder'), input.value, input.name, input.id,
+                input.title, input.getAttribute('aria-label')
+            ].join(' ').toLowerCase();
+            const nearby = input.parentElement
+                ? String(input.parentElement.textContent || '').trim() : '';
+            if (!haystack.includes('suchbegriff')
+                && !(/suchbegriff/i.test(nearby) && nearby.length <= 80)) return;
+            let target = input;
+            const parent = input.parentElement;
+            const siblings = parent && parent !== document.body
+                ? Array.from(parent.children || []) : [];
+            const onlySearch = siblings.length > 0 && siblings.every((child) => child === input
+                || String(child.tagName || '').toUpperCase() === 'IMG'
+                || String(child.tagName || '').toUpperCase() === 'BUTTON'
+                || String(child.tagName || '').toUpperCase() === 'A'
+                || String(child.tagName || '').toUpperCase() === 'LABEL'
+                || ((child.textContent || '').trim().length <= 20));
+            if (onlySearch) {
+                target = parent;
+            } else {
+                siblings.forEach((child) => {
+                    if (child === input) return;
+                    const tag = String(child.tagName || '').toUpperCase();
+                    if ((tag === 'IMG' || tag === 'BUTTON' || tag === 'A')
+                        && String(child.textContent || '').trim().length <= 2) {
+                        if (child.classList) child.classList.add('sp-ei-portal-search-hidden');
+                    }
+                });
+            }
+            if (target && target.classList) target.classList.add('sp-ei-portal-search-hidden');
+        });
+    }
+
     /** Ordnet einer Verkaufszeile den passenden Paketschein zu (Empfängername). */
     function matchImportParcels(parcels, info) {
         const list = Array.isArray(parcels) ? parcels : [];
@@ -4880,12 +4972,27 @@
 
     function renderEbayImportDateCell(cell, parcel) {
         cell.textContent = '';
-        const value = parcel && parcel.date ? parcel.date : '–';
-        cell.appendChild(knsCreate('span', {
-            className: parcel && parcel.date ? 'sp-ei-date-value' : 'sp-ei-empty',
-            text: value
+        const raw = parcel && parcel.date ? String(parcel.date).trim() : '';
+        if (!raw) {
+            cell.appendChild(knsCreate('span', { className: 'sp-ei-empty', text: '–' }));
+            cell.title = 'Kein Paketschein vorhanden';
+            return;
+        }
+        const parts = raw.split(/\s+/);
+        const wrap = knsCreate('span', { className: 'sp-ei-date-wrap' });
+        // Das Leerzeichen am Datum hält den vollen Wert im textContent erhalten.
+        wrap.appendChild(knsCreate('span', {
+            className: 'sp-ei-date-value',
+            text: parts.length > 1 ? `${parts[0]} ` : parts[0]
         }));
-        cell.title = parcel && parcel.date ? `Paketschein vom ${parcel.date}` : 'Kein Paketschein vorhanden';
+        if (parts.length > 1) {
+            wrap.appendChild(knsCreate('span', {
+                className: 'sp-ei-date-time',
+                text: parts.slice(1).join(' ')
+            }));
+        }
+        cell.appendChild(wrap);
+        cell.title = `Paketschein vom ${raw}`;
     }
 
     function renderEbayImportWeightCell(cell, parcel) {
@@ -4906,6 +5013,14 @@
             cell.title = 'Kein Paketschein vorhanden';
             return;
         }
+        const parcelArg = {
+            trackingNumber: parcel.trackingNumber,
+            date: parcel.date,
+            sender: parcel.sender,
+            recipient: parcel.recipient,
+            weight: parcel.weight,
+            dataid: parcel.dataid
+        };
         let badgeClass = 'sp-ei-status sp-ei-status-open';
         let badgeText = 'offen';
         let badgeTitle = 'Paketschein vorhanden, noch nicht an eBay gemeldet';
@@ -4924,7 +5039,33 @@
         }
         const badge = knsCreate('span', { className: badgeClass, text: badgeText });
         badge.title = badgeTitle;
-        cell.appendChild(badge);
+        if (shipped && !reported) {
+            badge.setAttribute('role', 'button');
+            badge.setAttribute('tabindex', '0');
+            badge.title = 'Lokal als verschickt markiert – Klick: Markierung aufheben';
+            badge.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                toggleEbayShipped(parcel.trackingNumber);
+            });
+        }
+        const statusWrap = knsCreate('span', { className: 'sp-ei-status-wrap' });
+        statusWrap.appendChild(badge);
+        if (!reported && !shipped) {
+            const reportButton = knsCreate('button', {
+                type: 'button',
+                className: 'sp-ei-report',
+                text: 'melden',
+                title: 'Diesen Paketschein an eBay melden'
+            });
+            reportButton.addEventListener('click', (event) => {
+                if (event && event.preventDefault) event.preventDefault();
+                if (event && event.stopPropagation) event.stopPropagation();
+                openEbayBatchModal(parcelArg);
+            });
+            statusWrap.appendChild(reportButton);
+        }
+        cell.appendChild(statusWrap);
 
         if (!parcel.dataid) return;
         const pdfUrl = ebayImportParcelPdfUrl(parcel.dataid);
@@ -4938,14 +5079,6 @@
         open.title = 'Paketschein-PDF öffnen';
         actions.appendChild(open);
 
-        const parcelArg = {
-            trackingNumber: parcel.trackingNumber,
-            date: parcel.date,
-            sender: parcel.sender,
-            recipient: parcel.recipient,
-            weight: parcel.weight,
-            dataid: parcel.dataid
-        };
         if (typeof printLabelDirect === 'function') {
             const printBtn = knsCreate('button', {
                 type: 'button',
@@ -5296,16 +5429,117 @@
                 border-radius: 6px;
                 background: #fff;
             }
+            .sp-ei-portal-search-hidden { display: none !important; }
             .sp-ebay-scroll table.tblebaydata { font-size: 12px; }
-            .sp-ebay-scroll table.tblebaydata td { padding-top: 3px; padding-bottom: 3px; }
+            .sp-ebay-scroll table.tblebaydata td {
+                padding-top: 5px;
+                padding-bottom: 5px;
+                vertical-align: middle;
+            }
             table.tblebaydata.sp-ei-table { table-layout: fixed; width: 100%; }
+            table.tblebaydata.sp-ei-table td {
+                height: auto !important;
+                vertical-align: middle !important;
+            }
+            table.tblebaydata.sp-ei-table td.sp-ei-col-buyer,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-article,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-imported,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-paid {
+                white-space: normal !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
+                overflow-wrap: anywhere;
+                word-break: break-word;
+                line-height: 1.3 !important;
+                font-size: 11.5px !important;
+                padding-left: 4px !important;
+                padding-right: 4px !important;
+            }
+            table.tblebaydata.sp-ei-table td.sp-ei-col-buyer span,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-article span,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-imported span,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-paid span {
+                white-space: normal !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
+            }
+            table.tblebaydata.sp-ei-table td.sp-ei-col-imported,
+            table.tblebaydata.sp-ei-table td.sp-ei-col-paid {
+                font-size: 11px !important;
+                color: #475569 !important;
+            }
+            table.tblebaydata.sp-ei-table td.sp-ei-col-actions {
+                white-space: nowrap !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
+                padding-left: 4px !important;
+                padding-right: 4px !important;
+            }
             table.tblebaydata td.sp-ei-cell {
-                white-space: nowrap;
+                white-space: normal;
                 vertical-align: middle;
                 font-size: 12px;
                 color: #334155;
                 overflow: hidden;
-                text-overflow: ellipsis;
+                text-overflow: clip;
+                line-height: 1.3;
+                padding-left: 4px;
+                padding-right: 4px;
+            }
+            table.tblebaydata td.sp-ei-col-tracking,
+            table.tblebaydata td.sp-ei-col-pdf {
+                white-space: normal !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
+            }
+            table.tblebaydata td.sp-ei-col-tracking {
+                font-size: 11.5px !important;
+            }
+            table.tblebaydata tr td.sp-ei-col-tracking,
+            table.tblebaydata tr td.sp-ei-col-date,
+            table.tblebaydata tr td.sp-ei-col-weight,
+            table.tblebaydata tr td.sp-ei-col-pdf {
+                border-top: 1px solid #eef2f7;
+            }
+            table.tblebaydata .sp-ei-date-wrap {
+                display: inline-flex;
+                flex-direction: column;
+                line-height: 1.2;
+                vertical-align: middle;
+            }
+            table.tblebaydata .sp-ei-date-value {
+                font-size: 11px;
+                color: #334155;
+                white-space: nowrap;
+            }
+            table.tblebaydata .sp-ei-date-time {
+                font-size: 10px;
+                color: #64748b;
+                white-space: nowrap;
+            }
+            table.tblebaydata .sp-ei-status-wrap {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 4px;
+                margin-bottom: 2px;
+            }
+            table.tblebaydata .sp-ei-report {
+                padding: 1px 6px;
+                font-size: 10.5px;
+                line-height: 1.35;
+                font-weight: 700;
+                color: #ffffff;
+                background: #1e40af;
+                border: 1px solid #1e40af;
+                border-radius: 4px;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            table.tblebaydata .sp-ei-report:hover { filter: brightness(1.1); }
+            table.tblebaydata .sp-ei-status.sp-ei-status-shipped,
+            table.tblebaydata .sp-ei-status.sp-ei-status-reported[role="button"] {
+                cursor: pointer;
             }
             table.tblebaydata .sp-ei-tracking-num {
                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -5343,9 +5577,11 @@
             table.tblebaydata .sp-ei-status.sp-ei-status-open { background: #fef3c7; color: #92400e; }
             table.tblebaydata .sp-ei-pdf-actions {
                 display: inline-flex;
+                flex-wrap: wrap;
                 align-items: center;
                 gap: 3px;
-                margin-left: 4px;
+                margin-left: 0;
+                margin-top: 3px;
                 vertical-align: middle;
             }
             table.tblebaydata .sp-ei-pdf-actions > a,
@@ -5450,8 +5686,8 @@
             title: 'Sortierung der Tabelle'
         });
         [
-            { value: 'standard', label: 'Standard' },
-            { value: 'newest', label: 'Neueste zuerst' }
+            { value: 'newest', label: 'Neueste zuerst' },
+            { value: 'standard', label: 'Standard' }
         ].forEach((entry) => {
             const option = knsCreate('option', {
                 value: entry.value,
@@ -5462,7 +5698,7 @@
         });
         sort.value = knsImportFilterState.sort;
         sort.addEventListener('change', () => {
-            knsImportFilterState.sort = String(sort.value || 'standard');
+            knsImportFilterState.sort = String(sort.value || 'newest');
             applyEbayImportFilterAndSort();
         });
         bar.appendChild(sort);
@@ -5527,6 +5763,7 @@
         knsSetClassFlag(ctx.bodyTable, 'sp-ei-table', true);
         if (ctx.headerTable) knsSetClassFlag(ctx.headerTable, 'sp-ei-table', true);
         ensureEbayImportBar(ctx);
+        hidePortalEbayImportSearch();
         decorateEbayImportTable(ctx);
         applyEbayImportFilterAndSort();
     }
@@ -5571,6 +5808,13 @@
         knsSetClassFlag(ctx.bodyTable, 'sp-ei-table', true);
         if (ctx.headerTable) knsSetClassFlag(ctx.headerTable, 'sp-ei-table', true);
         ensureEbayImportBar(ctx);
+        hidePortalEbayImportSearch();
+        ensureEbayReportingStyle();
+        const batchBar = ensureEbayBatchBar(ctx.bodyTable, ctx.anchor);
+        if (batchBar) {
+            const titlesButton = batchBar.querySelector('#sp-ebay-batch-titles');
+            if (titlesButton) titlesButton.style.display = 'none';
+        }
         decorateEbayImportTable(ctx);
         applyEbayImportFilterAndSort();
         loadEbayReportedBadges();

@@ -2150,6 +2150,12 @@ check('eBay-Import-Tabelle bekommt Paketschein-Spalten, PDF-Aktionen und Scroll-
     assert.ok(ctx.container.classList.contains('sp-ebay-scroll'), 'Tabelle liegt in der Scroll-Box');
     assert.strictEqual(bar.parentElement, ctx.container.parentElement, 'Leiste sitzt über der Tabelle');
 
+    const batchBar = h.doc.getElementById('sp-ebay-batch-bar');
+    assert.ok(batchBar, 'eBay-Reporting-Leiste muss auch auf der Import-Seite existieren');
+    assert.strictEqual(batchBar.parentElement, ctx.container.parentElement, 'Reporting-Leiste sitzt über der Tabelle');
+    assert.ok(batchBar.querySelector('#sp-ebay-batch-print-report'), 'Drucken-&-melden-Knopf muss vorhanden sein');
+    assert.ok(batchBar.querySelector('#sp-ebay-batch-open'), 'Melden-Knopf muss vorhanden sein');
+
     const headerTable = ctx.headerTable;
     const trackingHeader = headerTable.querySelector('.sp-ei-header.sp-ei-col-tracking');
     const pdfHeader = headerTable.querySelector('.sp-ei-header.sp-ei-col-pdf');
@@ -2160,8 +2166,9 @@ check('eBay-Import-Tabelle bekommt Paketschein-Spalten, PDF-Aktionen und Scroll-
 
     const rows = h.sandbox.collectEbayImportRows(ctx.bodyTable);
     assert.strictEqual(rows.length, 3);
+    const rowForBuyer = (name) => rows.find((row) => row.__spEbayImportMeta.info.buyer === name);
 
-    const rossner = rows[2];
+    const rossner = rowForBuyer('Alexander Rossner');
     const trackingCell = rossner.querySelector('.sp-ei-cell.sp-ei-col-tracking');
     assert.ok(trackingCell.textContent.includes('01906066269058'));
     assert.ok(trackingCell.textContent.includes('DPD'));
@@ -2185,11 +2192,22 @@ check('eBay-Import-Tabelle bekommt Paketschein-Spalten, PDF-Aktionen und Scroll-
     assert.strictEqual(h.downloadCalls[0].mode, 'a4_centered');
     assert.strictEqual(h.downloadCalls[1].mode, 'a6_label');
 
-    const felix = rows[0];
+    const felix = rowForBuyer('Felix Plmpe');
     assert.ok(felix.querySelector('.sp-ei-col-tracking').textContent.includes('01906066269057'));
-    assert.strictEqual(felix.querySelector('.sp-ei-col-pdf').querySelector('.sp-ei-status').textContent, 'offen');
+    const felixPdf = felix.querySelector('.sp-ei-col-pdf');
+    assert.strictEqual(felixPdf.querySelector('.sp-ei-status').textContent, 'offen');
+    const felixReport = felixPdf.querySelector('.sp-ei-report');
+    assert.ok(felixReport, 'Offener Paketschein braucht einen Melden-Knopf');
+    assert.strictEqual(pdfCell.querySelector('.sp-ei-report'), null, 'Gemeldeter Paketschein braucht keinen Melden-Knopf');
+    felixReport.click();
+    const modal = h.doc.getElementById('sp-ebay-batch-modal');
+    assert.ok(modal, 'Melde-Dialog muss sich öffnen lassen');
+    assert.strictEqual(modal.style.display, 'flex');
+    assert.strictEqual(modal.dataset.focusTracking, '01906066269057');
+    modal.querySelector('.sp-ebay-batch-close').click();
+    assert.strictEqual(modal.style.display, 'none');
 
-    const marco = rows[1];
+    const marco = rowForBuyer('Marco Eissner');
     assert.ok(marco.querySelector('.sp-ei-col-tracking').textContent.includes('–'));
     assert.strictEqual(marco.querySelector('.sp-ei-col-pdf').querySelector('.sp-ei-status'), null);
     assert.ok(bar.querySelector('.sp-ei-info').textContent.includes('2 von 3 Verkäufen'));
@@ -2233,16 +2251,18 @@ check('eBay-Import-Tabelle: Filter, Sortierung und Spaltenausblendung', async ()
     assert.strictEqual(visibleRows().length, 3);
 
     const names = () => rows().map((row) => row.__spEbayImportMeta.info.buyer).join('|');
-    assert.strictEqual(names(), 'Felix Plmpe|Marco Eissner|Alexander Rossner');
-
-    const sort = h.doc.getElementById('sp-ei-sort');
-    sort.value = 'newest';
-    sort.dispatchEvent({ type: 'change' });
+    // Neueste oben ist die Standard-Sortierung.
+    assert.strictEqual(h.doc.getElementById('sp-ei-sort').value, 'newest');
     assert.strictEqual(names(), 'Alexander Rossner|Marco Eissner|Felix Plmpe');
 
+    const sort = h.doc.getElementById('sp-ei-sort');
     sort.value = 'standard';
     sort.dispatchEvent({ type: 'change' });
     assert.strictEqual(names(), 'Felix Plmpe|Marco Eissner|Alexander Rossner');
+
+    sort.value = 'newest';
+    sort.dispatchEvent({ type: 'change' });
+    assert.strictEqual(names(), 'Alexander Rossner|Marco Eissner|Felix Plmpe');
 
     const toggle = h.doc.querySelector('.sp-ei-col-toggle-buyer');
     assert.ok(toggle, 'Spalten-Schalter für Käufer muss existieren');
