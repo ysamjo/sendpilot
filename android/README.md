@@ -1,21 +1,23 @@
 # SendPilot für Android
 
-Schlanke mobile Ansicht der drei Klick-n-Schick-Bereiche (`tk.stegmann.sendpilot`).
+Schlanke mobile Ansicht der zwei Klick-n-Schick-Bereiche (`tk.stegmann.sendpilot`).
 Die App lädt die Portalseiten direkt in einer WebView mit `mobile.css` sowie denselben
 Content-Scripts wie die Chrome-Extension (`bridge.js`, `pdf-lib`, `src/klick-n-schick.js`).
 Ein eBay-API-Token wird nicht benötigt.
 
-## Die drei Bereiche
+## Die zwei Bereiche
 
 | Tab | URL | Zweck |
 | --- | --- | --- |
-| eBay-Import | `https://www.klick-n-schick.com/portal/ebayimport` | Verkäufe aus eBay ins Portal holen |
+| eBay-Import | `https://www.klick-n-schick.com/portal/ebayimport` | Verkäufe aus eBay inkl. Paketschein-Daten, Filtern und Aktionen |
 | Paketschein | `https://www.klick-n-schick.com/portal/paketschein/paketversand` | Maße, Adressen und DPD-Auswahl |
-| Meine Paketscheine | `https://www.klick-n-schick.com/portal/meinklicknschick/meinepaketscheine` | Drucken, Status prüfen, verwalten |
+
+Die Daten aus `Meine Paketscheine` (`/portal/meinklicknschick/meinepaketscheine`) werden direkt
+in die eBay-Import-Tabelle integriert.
 
 - **Kopfleiste:** Bereichstitel, kurze Beschreibung (im Querformat ausgeblendet) und Aktualisieren-Button.
 - **Inhalt:** Eingebettete WebView in einem `SwipeRefreshLayout` (Pull-to-Refresh nur bei `scrollY == 0`).
-- **Untere Navigation:** Drei gleich breite Tabs (`60 dp` hoch) mit aktiver blauer Pille `#E8EEFF`.
+- **Untere Navigation:** Zwei gleich breite Tabs (`60 dp` hoch) mit aktiver blauer Pille `#E8EEFF`.
 
 ## Deep-Link aus BrickOps
 
@@ -30,7 +32,7 @@ mit den validierten Zahlenwerten (`laenge`, `breite`, `hoehe`, `gewicht`, `anzah
 
 ```
 android/app/src/main/java/tk/stegmann/sendpilot/
-  MainActivity.java   WebView-Host, 3 Tabs, SwipeRefreshLayout, Deep-Link, PDF-Speicherung
+  MainActivity.java   WebView-Host, 2 Tabs, SwipeRefreshLayout, Deep-Link, PDF-Speicherung
   NativeBridge.java   JS-Brücke (SharedPreferences, savePdf, openUrl, toast)
 android/app/src/main/assets/
   bridge.js           chrome.*-Shim (Storage, lokale Listen, Download-/Print-Hooks)
